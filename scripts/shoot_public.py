@@ -21,9 +21,15 @@ with sync_playwright() as p:
     page.wait_for_timeout(1500)
     page.screenshot(path=os.path.join(DOCS, "_public_boot.png"))
     page.wait_for_function("document.querySelector('#bootVeil').classList.contains('hidden')", timeout=150000)
-    page.wait_for_timeout(5000)
+    # 免费实例刚唤醒时首帧分析可能要十几秒，等 KPI 真正填上再截图，避免留下面板全是“—”的图
+    page.wait_for_function(
+        "['#kpiCoverage','#kpiPop','#kpiGap','#kpiHot'].every("
+        "s => { const t = document.querySelector(s).textContent.trim(); return t && t !== '—'; })",
+        timeout=150000,
+    )
+    page.wait_for_timeout(2000)
     page.screenshot(path=os.path.join(DOCS, "ui-12-public.png"))
     print("facility:", page.inner_text("#pillFacility"), "| service:", page.inner_text("#pillService"))
-    print("kpi:", page.inner_text("#kpiCoverage"), page.inner_text("#kpiPop"))
+    print("kpi:", page.inner_text("#kpiCoverage"), page.inner_text("#kpiPop"), page.inner_text("#kpiGapFoot"))
     print("errors:", errors or "none")
     browser.close()
