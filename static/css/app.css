@@ -156,6 +156,57 @@ input[type=range]:disabled{opacity:.45; cursor:not-allowed}
   border-radius:10px; box-shadow:0 4px 16px rgba(13,42,74,.14); pointer-events:auto;
 }
 .timeline{width:300px; padding:9px 12px 7px; display:flex; flex-direction:column; gap:3px}
+/* 数据快照卡：替代原时间轴，交代来源与快照年份 */
+.snap{width:236px; padding:9px 12px 8px; display:flex; flex-direction:column; gap:3px}
+.snap-note{font-size:10.5px; line-height:1.5; color:var(--ink-2)}
+.snap-note .tiny{display:block}
+
+/* 身边设施：定位按钮 + 结果面板 */
+.btn-locate{
+  display:flex; align-items:center; gap:5px; padding:8px 12px; border:0; cursor:pointer;
+  font-size:11.5px; font-weight:600; color:var(--brand); font-family:inherit;
+}
+.btn-locate:hover{background:#fff}
+.btn-locate:disabled{color:var(--muted); cursor:progress}
+.nearby{position:absolute; left:12px; bottom:96px; width:322px; max-height:58%; overflow:auto; padding:10px 12px 12px; z-index:520; background:#fff}
+.nearby-head{display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--ink)}
+.nearby-loc{font-size:10.5px; color:var(--muted); margin:4px 0 7px; line-height:1.5}
+.nearby-list{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px}
+.nearby-row{display:flex; align-items:flex-start; gap:7px; font-size:11px; line-height:1.45}
+.nearby-row i{width:8px; height:8px; border-radius:50%; margin-top:4px; flex:none}
+.nearby-row b{color:var(--ink); font-weight:600}
+.nearby-row .meta{color:var(--muted); font-size:10px}
+.nearby-row .flag{margin-left:auto; flex:none; font-size:9.5px; padding:1px 5px; border-radius:6px}
+.nearby-row.ok .flag{background:#e8f6ee; color:#1f7a4d}
+.nearby-row.miss .flag{background:#fdecea; color:#b3362a}
+.nearby-foot{margin-top:8px; padding-top:7px; border-top:1px solid var(--line); font-size:10.5px; color:var(--ink-2); line-height:1.5}
+
+/* 15 分钟步行达标率：全市一行 + 分区条形 */
+.supply-city{font-size:10.5px; color:var(--ink-2); line-height:1.55; margin:2px 0 7px}
+.supply-city b{color:var(--ink); font-size:13px}
+.supply-list{display:flex; flex-direction:column; gap:6px}
+.supply-row{display:grid; grid-template-columns:38px 1fr 44px 40px; align-items:center; gap:6px; font-size:10.5px}
+.supply-row .nm{color:var(--ink-2)}
+.supply-row .track{height:7px; border-radius:4px; background:#eef2f7; overflow:hidden}
+.supply-row .track i{display:block; height:100%; border-radius:4px}
+.supply-row .pct{text-align:right; font-variant-numeric:tabular-nums; color:var(--ink)}
+.supply-row .wan{text-align:right; font-variant-numeric:tabular-nums; color:var(--muted)}
+.supply-head{font-size:9.5px; color:var(--muted); margin-bottom:1px}
+.supply-head .pct{color:var(--muted)}
+
+/* 补点建议：编号 + 区县 + 新增覆盖人口 */
+.siting-body{font-size:10.5px; color:var(--ink-2); line-height:1.5}
+.siting-sum{margin-bottom:6px}
+.siting-sum b{color:var(--ink)}
+.siting-row{display:flex; gap:6px; align-items:flex-start; padding:3px 0; border-bottom:1px dashed #eef2f7}
+.siting-row:last-child{border-bottom:0}
+.siting-row .no{flex:none; width:14px; height:14px; border-radius:50%; background:var(--brand); color:#fff;
+  font-size:9px; line-height:14px; text-align:center; margin-top:1px}
+.siting-row .txt{flex:1}
+.siting-row .txt b{color:var(--ink); font-weight:600}
+.siting-row .txt em{font-style:normal; color:var(--muted)}
+.pin{background:#d9534f; color:#fff; border:2px solid #fff; border-radius:50%; width:20px; height:20px;
+  font-size:10.5px; line-height:18px; text-align:center; box-shadow:0 2px 6px rgba(0,0,0,.3); font-weight:700}
 .tl-head{display:flex; justify-content:space-between; font-size:11.5px; color:var(--ink-2)}
 .tl-head b{color:var(--brand); font-size:12px}
 .tl-ticks{display:flex; justify-content:space-between; font-size:10px; color:var(--muted); margin-top:-2px}
@@ -344,3 +395,23 @@ input[type=range]:disabled{opacity:.45; cursor:not-allowed}
 .call-item{padding:6px 8px; font-size:10.5px; line-height:1.55; background:#f7fafd; border-left:2px solid var(--brand); border-radius:6px}
 .call-item .c-top{display:flex; justify-content:space-between; gap:8px; color:var(--ink)}
 .call-item .c-sub{color:#8b97a6; word-break:break-all}
+
+/* ---------------------- 冷启动遮罩（公网免费实例唤醒） ----------------------
+   顶部固定遮罩：转圈 + 标题 + 提示 + 进度条；连通后补满进度并淡出。
+   Render 免费实例休眠唤醒约 30–60 秒，没有这层提示访问者会以为站点打不开。 */
+.boot-veil{position:fixed; inset:0; z-index:9999; display:flex; align-items:center; justify-content:center;
+  background:radial-gradient(1200px 600px at 50% 42%, #1b3a5c 0%, #12293f 55%, #0d1e2e 100%);
+  color:#eaf3fb; opacity:1; transition:opacity .26s ease}
+.boot-veil.done{opacity:0; pointer-events:none}
+.boot-veil.hidden{display:none}
+.boot-box{width:min(440px, 86vw); padding:26px 26px 24px; text-align:center;
+  background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.14); border-radius:16px;
+  box-shadow:0 18px 48px rgba(0,0,0,.35); backdrop-filter:blur(2px)}
+.boot-box h2{margin:14px 0 8px; font-size:16px; font-weight:700; letter-spacing:.4px}
+.boot-box p{margin:0 0 16px; font-size:12px; line-height:1.85; color:#a9c3da; min-height:34px}
+.boot-bar{height:4px; border-radius:2px; background:rgba(255,255,255,.14); overflow:hidden}
+.boot-bar i{display:block; height:100%; width:0; border-radius:2px;
+  background:linear-gradient(90deg, #4d9fe0, #7fc6f2); transition:width .45s ease}
+.boot-box .btn{margin-top:16px}
+.spinner.big{width:26px; height:26px; border-width:2.5px; border-color:rgba(255,255,255,.22); border-top-color:#7fc6f2;
+  margin:0 auto}
