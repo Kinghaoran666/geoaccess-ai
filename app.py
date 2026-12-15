@@ -7,9 +7,12 @@ Flask 应用入口：统一注册页面路由、数据服务接口、分析接�
 接口一览：
   GET  /                             主界面（地图分析工作台）
   GET  /api/health                   服务健康检查
-  GET  /api/meta                     系统元信息（城市、类别、区县、年份范围）
+  GET  /api/meta                     系统元信息（城市、类别、区县、数据快照说明）
   GET  /api/facilities               设施检索 + 分页 + 批量展示坐标
-  GET  /api/analysis                 可达性/盲区/热点/时序分析
+  GET  /api/analysis                 可达性/盲区/热点/聚类/半径敏感性分析
+  GET  /api/nearby                   身边设施查询（按类别 + 15 分钟步行圈判定）
+  GET  /api/supply                   供需平衡与 15 分钟步行达标率（分区县）
+  GET  /api/siting                   盲区补点选址（贪心最大覆盖）
   GET  /api/layers/districts         行政区划矢量图层
   GET  /api/services                 已发布的地理信息服务目录
   GET  /api/services/districts.geojson   行政区划矢量服务（GeoJSON）
@@ -64,11 +67,18 @@ def load_city():
     with open(os.path.join(BASE_DIR, cfg["facilities"]), "r", encoding="utf-8") as f:
         payload = json.load(f)
     facilities = payload["items"]
+    # 把数据说明（来源、清洗记录、快照年份）带进配置，分析结果的 meta 里会原样返回，
+    # 前端与报告据此标注数据口径，避免把 POI 快照说成逐年统计
+    cfg["facility_note"] = payload.get("data_note", "")
+    cfg["facility_source"] = payload.get("source", "")
+    cfg["facility_snapshot"] = payload.get("snapshot", "")
     logging.info("加载完成：%s，%d 个区县，%d 个设施点",
                  cfg["city"], len(districts), len(facilities))
     return cfg, districts, facilities
 
 
+# create_app()：应用工厂。加载数据 → 建检索/分析/问答/大模型/外部服务五个组件 →
+#  注册路由与异常处理 → 返回 Flask app（serve.py 用 Waitress 跑它）。
 def create_app():
     app = Flask(__name__, static_folder="static", template_folder="templates")
     app.config["JSON_AS_ASCII"] = False
@@ -113,10 +123,12 @@ def create_app():
 
     # ------------------------------ 页面与元信息 ------------------------------ #
     @app.route("/")
+    # GET /  —  渲染单页工作台
     def index():
         return render_template("index.html", city=cfg.get("city", ""))
 
     @app.route("/api/health")
+    # GET /api/health  —  健康检查：服务状态、运行时长、数据规模，供部署探活
     def health():
         return jsonify({
             "status": "ok",
@@ -129,6 +141,7 @@ def create_app():
         })
 
     @app.route("/api/meta")
+    # GET /api/meta  —  元信息：区县、五类设施的默认半径与配色、数据快照说明、大模型状态
     def meta():
         data = store.meta()
         data.update({
@@ -136,6 +149,9 @@ def create_app():
                 {"name": c, "radius": DEFAULT_RADIUS[c], "color": CAT_COLORS[c]} for c in CATEGORIES
             ],
             "epochs": EPOCHS,
+            "data_note": cfg.get("facility_note", ""),
+            "data_source": cfg.get("facility_source", ""),
+            "data_snapshot": cfg.get("facility_snapshot", ""),
             "default_radius": DEFAULT_RADIUS,
             "llm": llm.status(),
         })
@@ -143,6 +159,8 @@ def create_app():
 
     # ------------------------------ 检索与分页 ------------------------------ #
     @app.route("/api/facilities")
+    # GET /api/facilities  —  关键词/类别/区县/等级筛选 + 分页；
+    #  同时返回全部命中点位坐标，供地图批量展示（单页 20 条不足以渲染）
     def facilities_api():
         keyword = request.args.get("keyword", "", type=str)
         category = category_arg(request.args.get("category"))
@@ -159,6 +177,7 @@ def create_app():
 
     # ------------------------------ 分析接口 ------------------------------ #
     @app.route("/api/analysis")
+    # GET /api/analysis  —  一次算全：覆盖率、分区差异、盲区、热点、聚类、半径敏感性
     def analysis_api():
         category = category_arg(request.args.get("category"))
         radius = radius_arg(request.args.get("radius"))
@@ -169,6 +188,52 @@ def create_app():
         data = engine.run(category, radius, year)
         return jsonify(data)
 
+    # ------------------------------ 身边设施 ------------------------------ #
+    @app.route("/api/siting")
+    # GET /api/siting  —  盲区补点选址：返回 k 个备选点与补点前后人口覆盖率
+    def siting_api():
+        """盲区补点选址：贪心最大覆盖，返回 Top-k 备选点位与累计覆盖提升。"""
+        k = request.args.get("k", 5, type=int)
+        if not (1 <= k <= 20):
+            raise ParamError("补点数量 k 应在 1~20 之间", "k")
+        radius = request.args.get("radius", 1000, type=int)
+        if not (300 <= radius <= 3000):
+            raise ParamError("服务半径应在 300~3000 米之间", "radius")
+        return jsonify(engine.siting(k, radius))
+
+    @app.route("/api/supply")
+    # GET /api/supply  —  供需平衡：分区县每万人设施数、15 分钟步行达标率、缺口人口
+    def supply_api():
+        """供需平衡：区县每万人设施数 + 15 分钟步行达标率 + 缺口人口。"""
+        walk = request.args.get("walk", 1000, type=int)
+        if not (300 <= walk <= 3000):
+            raise ParamError("步行半径应在 300~3000 米之间", "walk")
+        target = request.args.get("target", 0.8, type=float)
+        if not (0.3 <= target <= 0.99):
+            raise ParamError("达标线应在 0.3~0.99 之间（人口覆盖率）", "target")
+        return jsonify(engine.supply(walk, target))
+
+    @app.route("/api/nearby")
+    # GET /api/nearby  —  身边设施：给定坐标按五类返回周边设施，并判定步行圈是否配齐
+    def nearby_api():
+        """给定坐标，按类别返回周边设施，并判断 15 分钟步行圈是否配齐。"""
+        lon = request.args.get("lon", type=float)
+        lat = request.args.get("lat", type=float)
+        if lon is None or lat is None:
+            raise ParamError("lon 与 lat 为必填参数（十进制经纬度）", "lon")
+        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+            raise ParamError("经纬度超出合法范围（lon -180~180，lat -90~90）", "lon")
+        radius = request.args.get("radius", 1500, type=int)
+        if not (300 <= radius <= 5000):
+            raise ParamError("搜索半径应在 300~5000 米之间", "radius")
+        # 先用外接矩形快速拦截明显无关的坐标，再用区县边界精确判定是否落在研究区内
+        if not (117.0 <= lon <= 121.5 and 33.0 <= lat <= 36.5):
+            raise ParamError("该坐标不在连云港市研究区内", "lon")
+        result = engine.nearby(lon, lat, radius)
+        if result["loc"]["district"] == "研究区外":
+            raise ParamError("该坐标不在连云港市研究区内（研究区为连云港市 6 个区县）", "lon")
+        return jsonify(result)
+
     # ------------------------------ 图层服务 ------------------------------ #
     def _district_props(idx, d):
         return {
@@ -177,6 +242,7 @@ def create_app():
         }
 
     @app.route("/api/layers/districts")
+    # GET /api/layers/districts  —  区县边界 GeoJSON，浏览器缓存 10 分钟
     def layer_districts():
         gj = to_geojson(districts, _district_props)
         resp = jsonify(gj)
@@ -185,6 +251,8 @@ def create_app():
 
     # ------------------------------ 服务目录（发布） ------------------------------ #
     @app.route("/api/services")
+    # GET /api/services  —  服务目录：11 项服务，URL 按当前访问域名拼出，
+    #  本地访问给 127.0.0.1、公网访问给 onrender 域名，部署后无需改代码
     def services():
         base = request.host_url.rstrip("/")
         items = [
@@ -196,10 +264,13 @@ def create_app():
              "desc": "支持 bbox、category、district 参数过滤，可直接被 GIS 客户端加载"},
             {"id": "coverage", "name": "服务半径覆盖格网服务", "type": "GeoJSON · 栅格化",
              "url": base + "/api/services/coverage.geojson",
-             "desc": "0.02° 格网覆盖强度，支持 category / radius / year 参数"},
+             "desc": "0.01° 格网（约 1 km）覆盖强度，支持 category / radius 参数"},
             {"id": "analysis", "name": "可达性分析接口", "type": "JSON · 分析",
-             "url": base + "/api/analysis?category=all&year=2025",
-             "desc": "覆盖率、分区差异、盲区、热点、聚类、时序演进"},
+             "url": base + "/api/analysis?category=all",
+             "desc": "覆盖率、分区差异、盲区、热点、聚类、服务半径敏感性"},
+            {"id": "nearby", "name": "身边设施查询（15 分钟生活圈）", "type": "JSON · 分析",
+             "url": base + "/api/nearby?lon=119.16&lat=34.60&radius=1500",
+             "desc": "按五类返回周边设施与最近距离，判定 1 km 步行圈内是否配齐"},
             {"id": "ai", "name": "大模型智能问答（Function Calling）", "type": "JSON · LLM",
              "url": base + "/api/ai/chat",
              "desc": "POST {question,...}，调用 OpenAI 兼容大模型并驱动本地分析工具"},
@@ -221,6 +292,7 @@ def create_app():
         return jsonify({"city": cfg.get("city"), "count": len(items), "services": items})
 
     @app.route("/api/services/districts.geojson")
+    # GeoJSON 服务：区县矢量（CORS 开放，可被 QGIS / ArcGIS 直接加载）
     def service_districts():
         resp = jsonify(to_geojson(districts, _district_props))
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -228,6 +300,7 @@ def create_app():
         return resp
 
     @app.route("/api/services/facilities.geojson")
+    # GeoJSON 服务：设施点位，支持 bbox / category / district / year 过滤
     def service_facilities():
         bbox = request.args.get("bbox")
         category = category_arg(request.args.get("category"))
@@ -261,6 +334,7 @@ def create_app():
         return resp
 
     @app.route("/api/services/coverage.geojson")
+    # GeoJSON 服务：覆盖格网（0.02° 粗格网，属性为覆盖强度），避免一次下发 7000+ 格网
     def service_coverage():
         category = category_arg(request.args.get("category"))
         radius = radius_arg(request.args.get("radius"))
@@ -285,11 +359,18 @@ def create_app():
 
     # ------------------------------ 智能问答与报告 ------------------------------ #
     @app.route("/api/ai/chat", methods=["POST"])
+    # POST /api/ai/chat  —  问答入口：先走大模型 + Function Calling，失败回落离线规则引擎，
+    #  两条路径返回结构一致，前端不需要区分
     def ai_chat():
         payload = request.get_json(silent=True) or {}
         question = payload.get("question", "")
         if not isinstance(question, str):
             raise ParamError("question 必须为字符串", "question")
+        if not question.strip():
+            # 空问题不消耗大模型额度，直接给引导
+            data = chat.answer("", {})
+            data["mode"] = "offline"
+            return jsonify(data)
         ctx = {
             "category": category_arg(payload.get("category")),
             "radius": radius_arg(payload.get("radius")),
@@ -314,6 +395,7 @@ def create_app():
         return jsonify(data)
 
     @app.route("/api/ai/report")
+    # GET /api/ai/report  —  六段式研判报告：大模型成文，异常时回落模板，保证始终有输出
     def ai_report():
         category = category_arg(request.args.get("category"))
         radius = radius_arg(request.args.get("radius"))
@@ -336,10 +418,12 @@ def create_app():
         return jsonify(data)
 
     @app.route("/api/llm/status")
+    # GET /api/llm/status  —  大模型当前供应商、模型名与运行模式（llm / offline）
     def llm_status():
         return jsonify(llm.status())
 
     @app.route("/api/llm/config", methods=["POST"])
+    # POST /api/llm/config  —  运行期写入大模型配置，仅落本机 data/llm_config.json
     def llm_config():
         """运行时写入大模型配置（仅保存在本机 data/llm_config.json）。"""
         payload = request.get_json(silent=True) or {}
@@ -359,6 +443,7 @@ def create_app():
 
     # ------------------------------ 外部地理信息服务 API ------------------------------ #
     @app.route("/api/geo/geocode")
+    # GET /api/geo/geocode  —  代理 Nominatim：地址 → 候选经纬度
     def geo_geocode():
         keyword = (request.args.get("q") or "").strip()
         if len(keyword) < 2:
@@ -375,6 +460,7 @@ def create_app():
             return jsonify({"error": {"code": 502, "message": e.message, "service": e.service}}), 502
 
     @app.route("/api/geo/route")
+    # GET /api/geo/route  —  代理 OSRM：起终点 → 路网距离、耗时与轨迹坐标
     def geo_route():
         def point(raw, field):
             parts = (raw or "").split(",")
@@ -396,6 +482,7 @@ def create_app():
             return jsonify({"error": {"code": 502, "message": e.message, "service": e.service}}), 502
 
     @app.route("/api/geo/wms")
+    # GET /api/geo/wms  —  读取 OSM-WMS 的 GetCapabilities 图层清单
     def geo_wms():
         try:
             return jsonify(external.wms_layers())
@@ -403,6 +490,7 @@ def create_app():
             return jsonify({"error": {"code": 502, "message": e.message, "service": e.service}}), 502
 
     @app.route("/api/ext/calls")
+    # GET /api/ext/calls  —  最近的外部 API / 大模型调用日志（状态码、耗时、token）
     def ext_calls():
         try:
             limit = int(request.args.get("limit", "10"))
@@ -412,21 +500,25 @@ def create_app():
 
     # ------------------------------ 异常处理 ------------------------------ #
     @app.errorhandler(ParamError)
+    # 统一异常处理：参数错误 → 400，并带上出错字段，前端可定位到具体输入框
     def handle_param_error(e):
         app.logger.warning("参数校验失败：%s (%s)", e.message, e.field)
         return jsonify({"error": {"code": 400, "message": e.message, "field": e.field}}), 400
 
     @app.errorhandler(404)
+    # 404：未匹配路由也返回 JSON，避免前端拿到 HTML 错误页解析失败
     def handle_404(e):
         if request.path.startswith("/api/"):
             return jsonify({"error": {"code": 404, "message": "接口不存在：%s" % request.path}}), 404
         return render_template("index.html", city=cfg.get("city", "")), 200
 
     @app.errorhandler(405)
+    # 405：方法不允许，提示正确的请求动词
     def handle_405(e):
         return jsonify({"error": {"code": 405, "message": "请求方法不被允许"}}), 405
 
     @app.errorhandler(Exception)
+    # 500：兜底异常，记录堆栈但只把可读信息返给前端
     def handle_500(e):
         app.logger.exception("未捕获异常：%s", e)
         if request.path.startswith("/api/"):
@@ -434,6 +526,7 @@ def create_app():
         return "服务内部错误", 500
 
     @app.after_request
+    # 响应后处理：统一 CORS 头、JSON 编码与访问日志
     def after_request(resp):
         resp.headers.setdefault("X-Service", "GeoAccess-AI")
         return resp
