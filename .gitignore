@@ -1,0 +1,11 @@
+# 部署到 Render / GitHub 时忽略的文件
+docs/
+tools/
+logs/
+data/llm_config.json
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.zip
+启动系统.bat
