@@ -309,6 +309,8 @@
       pane.style.zIndex = 390 + i * 12;
     });
     map.getPane('districts').style.pointerEvents = 'auto';
+    // 缩放变化时重刷格网与缓冲区样式，避免放大后盲区/服务圈糊满整屏
+    map.on('zoomend', function () { restyleGrids(); restyleBuffers(); });
 
     groupPoints = L.layerGroup().addTo(map);
     groupBuffer = L.layerGroup().addTo(map);
@@ -319,6 +321,11 @@
     groupLabels = L.layerGroup().addTo(map);
 
     setBasemap(state.basemap);
+    // 调试出口：浏览器控制台可用 GeoAccess.map / GeoAccess.state / GeoAccess.layers()
+    // 检查图层与状态；scripts/diag_map.py 也靠它定位视野
+    window.GeoAccess = { map: map, state: state, layers: function () {
+      return { district: layerDistrict, gap: groupGap, hot: groupHot, points: groupPoints };
+    } };
   }
 
   var baseLayers = {};
@@ -342,6 +349,7 @@
   }
 
   // 加载区县边界，按覆盖率或达标率着色，绑定悬浮高亮与点击定位
+  var fittedOnce = false;
   function loadDistricts() {
     return api('/api/layers/districts').then(function (gj) {
       layerDistrict = L.geoJSON(gj, {
@@ -361,6 +369,12 @@
         }
       });
       if (state.layers.district) layerDistrict.addTo(map);
+      // 首次加载把视野对齐整个市域，保证六个区县（含最北的赣榆区）都在画面内，
+      // 而不是用固定中心+缩放把北部的赣榆区切在画面外
+      if (!fittedOnce) {
+        fittedOnce = true;
+        map.fitBounds(layerDistrict.getBounds(), { padding: [12, 12] });
+      }
       // 区县名称标签：用 divIcon 画在区县中心，随“行政区划”图层一起开关
       gj.features.forEach(function (f) {
         var c = f.properties.center || [0, 0];
@@ -555,19 +569,37 @@
     });
   }
 
+  // 服务圈的填充强度随缩放自适应：放大后单个圆就占满一屏，几十个圆叠起来会糊成一片，
+  // 因此高缩放只留描边（看得清半径形状），低缩放才用淡填充表达覆盖密度
+  function bufferStyle() {
+    var z = map ? map.getZoom() : 9;
+    if (z >= 12) return { weight: 1.0, opacity: 0.55, fillOpacity: 0, dashArray: '4 3' };
+    if (z >= 10.5) return { weight: 0.8, opacity: 0.45, fillOpacity: 0.02, dashArray: null };
+    return { weight: 0.7, opacity: 0.45, fillOpacity: 0.055, dashArray: null };
+  }
+
+  function restyleBuffers() {
+    var st = bufferStyle();
+    groupBuffer.eachLayer(function (l) {
+      l.setStyle({ weight: st.weight, opacity: st.opacity, fillOpacity: st.fillOpacity, dashArray: st.dashArray });
+    });
+  }
+
   // 按设施类型半径画服务圈（半透明圆），半径差异直接可见
   function renderBuffers(items) {
     groupBuffer.clearLayers();
     if (!items.length) return;
+    var st = bufferStyle();
     items.forEach(function (f) {
       L.circle([f.lat, f.lon], {
         pane: 'buffer',
         radius: f.radius,
         color: catColor(f.category),
-        weight: 0.7,
-        opacity: 0.45,
+        weight: st.weight,
+        opacity: st.opacity,
         fillColor: catColor(f.category),
-        fillOpacity: 0.055,
+        fillOpacity: st.fillOpacity,
+        dashArray: st.dashArray,
         interactive: false
       }).addTo(groupBuffer);
     });
@@ -801,13 +833,35 @@
     });
   }
 
+  // 格网类图层（盲区 / 热点）的不透明度随缩放自适应：
+  // 概览时给足颜色强度，放大到街区尺度时几乎只剩格网描边，避免整屏糊成一片红/一片色
+  function gridStyle() {
+    var z = map ? map.getZoom() : 10;
+    if (z <= 11) return { gapFill: 0.24, gapWeight: 0, hotFill: 0.55 };
+    if (z <= 12.5) return { gapFill: 0.10, gapWeight: 0.3, hotFill: 0.4 };
+    return { gapFill: 0.04, gapWeight: 0.7, hotFill: 0.28 };
+  }
+
+  // 按当前缩放重刷格网样式（缩放结束、重新分析后都会调用）
+  function restyleGrids() {
+    var g = gridStyle();
+    if (groupGap) groupGap.eachLayer(function (l) {
+      l.setStyle({ fillOpacity: g.gapFill, weight: g.gapWeight, opacity: 0.5 });
+    });
+    if (groupHot) groupHot.eachLayer(function (l) {
+      l.setStyle({ fillOpacity: g.hotFill });
+    });
+  }
+
   // 渲染盲区格网（红色半透明），只画盲区，减少数据量
   function renderGaps(gaps) {
     groupGap.clearLayers();
     if (!gaps || !gaps.cells) return;
+    var g = gridStyle();
     gaps.cells.forEach(function (c) {
       L.rectangle([[c.lat - 0.01, c.lon - 0.01], [c.lat + 0.01, c.lon + 0.01]], {
-        pane: 'gap', color: '#d9534f', weight: 0, fillColor: '#d9534f', fillOpacity: 0.24, interactive: false
+        pane: 'gap', color: '#d9534f', weight: g.gapWeight, opacity: 0.5,
+        fillColor: '#d9534f', fillOpacity: g.gapFill, interactive: false
       }).addTo(groupGap);
     });
     if (state.layers.gaps && !map.hasLayer(groupGap)) groupGap.addTo(map);
@@ -822,7 +876,7 @@
     hot.cells.forEach(function (c) {
       L.rectangle([[c.lat - 0.005, c.lon - 0.005], [c.lat + 0.005, c.lon + 0.005]], {
         pane: 'hotspot', color: hotColors[c.level], weight: 0,
-        fillColor: hotColors[c.level], fillOpacity: 0.55, interactive: false
+        fillColor: hotColors[c.level], fillOpacity: gridStyle().hotFill, interactive: false
       }).addTo(groupHot);
     });
     if (state.layers.hotspot && !map.hasLayer(groupHot)) groupHot.addTo(map);
