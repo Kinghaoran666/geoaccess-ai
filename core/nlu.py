@@ -8,7 +8,7 @@ AI 智能问答与研判报告模块
 1. 意图识别：用关键词/同义词词典 + 正则抽取区县、类别、半径、年份等实体；
 2. 事实检索：把实体带入分析引擎，实时计算覆盖率、盲区、热点等指标；
 3. 自然语言生成：把结构化指标组织成有结论、有数据、有建议的中文回答；
-4. 研判报告：按“总体态势—分区差异—覆盖盲区—空间集聚—时序演进—优化建议”
+4. 研判报告：按“总体态势—分区差异—覆盖盲区—空间集聚—半径敏感性—优化建议”
    六段式自动成文，可直接用于汇报。
 
 若后续接入大模型，只需把 answer() 中的规则生成替换为 LLM 调用即可，
@@ -36,6 +36,7 @@ def pct(x):
 class ChatEngine:
     """自然语言问答引擎。"""
 
+    # 离线引擎只依赖分析结果与检索库，不联网也能给出结构化回答
     def __init__(self, analysis, store, districts):
         self.analysis = analysis
         self.store = store
@@ -55,6 +56,7 @@ class ChatEngine:
                 return full
         return None
 
+    # 从问句里识别设施类别关键词
     def extract_category(self, q):
         for cat, words in CATEGORY_SYNONYMS.items():
             if cat in q or any(w in q for w in words):
@@ -71,6 +73,7 @@ class ChatEngine:
             return int(m.group(1))
         return None
 
+    # 抽取年份（保留兼容，当前界面不再暴露该维度）
     def extract_year(self, q):
         m = re.search(r"(19|20)\d{2}\s*年?", q)
         return int(m.group(0).replace("年", "")) if m else None
@@ -103,7 +106,7 @@ class ChatEngine:
             ("ranking", ["排名", "最好", "最差", "最高", "最低", "哪个区", "哪些区", "差异", "对比"]),
             ("gaps", ["盲区", "空白", "缺口", "薄弱", "未覆盖", "没有覆盖", "覆盖不到"]),
             ("hotspot", ["热点", "聚集", "集聚", "密集", "扎堆"]),
-            ("timeline", ["演变", "增长", "变化", "历年", "时序", "发展", "趋势"]),
+            ("sensitivity", ["半径", "敏感性", "覆盖范围", "设多", "多宽", "趋势", "变化"]),
             ("search", ["找", "检索", "搜索", "列出", "有哪些", "查询", "筛选"]),
             ("count", ["多少", "几个", "数量", "统计", "总数"]),
             ("advice", ["建议", "优化", "怎么改", "如何提高", "规划", "补点"]),
@@ -154,8 +157,8 @@ class ChatEngine:
         if intent == "hotspot":
             return self._hotspot(s, actions)
 
-        if intent == "timeline":
-            return self._timeline(s, actions)
+        if intent == "sensitivity":
+            return self._sensitivity(s, actions)
 
         if intent == "search":
             return self._search(q, category, district, year, actions)
@@ -175,6 +178,7 @@ class ChatEngine:
     def _suggestions(self):
         return ["哪个区覆盖最差？", "还有哪些覆盖盲区？", "医疗设施 1.5 公里能覆盖多少人？", "设施热点集中在哪里？"]
 
+    # 兜底帮助：列出能回答的问题类型
     def _help(self, actions):
         text = (
             "我是本平台的智能分析助手，直接对接后端的时空分析引擎，可以回答四类问题：\n\n"
@@ -182,10 +186,12 @@ class ChatEngine:
             "2. 分区差异：哪个区县覆盖最好、哪个最差，差距有多大；\n"
             "3. 盲区与热点：成片盲区在哪、设施在哪些地方过度集聚；\n"
             "4. 检索统计：某个关键词/类别/区县有多少设施、具体有哪些。\n\n"
-            "你也可以在问题里直接带上半径（如“1.5 公里”）和年份（如“2020 年”），我会按你的口径实时重算。"
+            "你也可以在问题里直接带上服务半径（如“1.5 公里”），我会按你的口径实时重算；"
+            "问“半径设多大合适”，我会用 500–3000 米六档做敏感性对比。"
         )
         return {"answer": text, "intent": "help", "actions": actions, "suggestions": self._suggestions()}
 
+    # 分区排名回答：按覆盖率降序点名，并指出最差区县
     def _ranking(self, s, category, actions, focus=None):
         ds = s["districts"]
         best, worst = ds[0], ds[-1]
@@ -209,6 +215,7 @@ class ChatEngine:
                 actions.append({"type": "focus", "district": fd["name"]})
         return {"answer": text, "intent": "ranking", "actions": actions, "suggestions": self._suggestions()}
 
+    # 盲区回答：片数、总面积、最大片与涉及区县
     def _gaps(self, s, actions, focus=None):
         patches = s["gap_patches"]
         actions.append({"type": "layer", "layer": "gaps"})
@@ -234,6 +241,7 @@ class ChatEngine:
         return {"answer": head + "\n\n" + detail + tail, "intent": "gaps", "actions": actions,
                 "suggestions": self._suggestions()}
 
+    # 热点回答：热点格网数量与主要集聚区
     def _hotspot(self, s, actions):
         actions.append({"type": "layer", "layer": "hotspot"})
         top = s["clusters"][0] if s["clusters"] else None
@@ -253,22 +261,25 @@ class ChatEngine:
         )
         return {"answer": text, "intent": "hotspot", "actions": actions, "suggestions": self._suggestions()}
 
-    def _timeline(self, s, actions):
-        tl = s["timeline"]
+    def _sensitivity(self, s, actions):
+        """半径敏感性回答：统一半径从 500 m 放宽到 3000 m 的覆盖率变化。"""
+        sens = s["sensitivity"]
         actions.append({"type": "layer", "layer": "none"})
-        first, last = tl[0], tl[-1]
-        steps = "；".join("%d 年 %s（%d 个）" % (t["year"], pct(t["ratio"]), t["count"]) for t in tl)
+        first, last = sens[0], sens[-1]
+        steps = "；".join("%d m %s" % (t["radius"], pct(t["ratio"])) for t in sens)
         text = (
-            "按建设年份回溯，覆盖率从 %d 年的 %s 提升到 %d 年的 %s，累计提高 %.1f 个百分点，"
-            "设施总量由 %d 个增至 %d 个。\n\n分时点看：%s。\n\n"
-            "增长最快的是最近一个阶段，说明近年补点投入见效；但覆盖率提升幅度小于设施数量增幅，"
-            "反映新增点位仍在向已有高覆盖区集中。"
+            "把统一服务半径从 %d 米放宽到 %d 米，面积覆盖率由 %s 升到 %s，"
+            "人口覆盖率由 %s 升到 %s，累计提高 %.1f 个百分点。\n\n分档看：%s。\n\n"
+            "曲线越靠左越陡，说明覆盖率主要由设施密度决定；越靠右越平，说明再放宽半径的边际收益在变小。"
+            "据此可以把半径口径的选择说清楚：半径不是越大越好，要落在曲线开始变平的拐点附近。"
         ) % (
-            first["year"], pct(first["ratio"]), last["year"], pct(last["ratio"]),
-            (last["ratio"] - first["ratio"]) * 100, first["count"], last["count"], steps,
+            first["radius"], last["radius"], pct(first["ratio"]), pct(last["ratio"]),
+            pct(first["pop_ratio"]), pct(last["pop_ratio"]),
+            (last["ratio"] - first["ratio"]) * 100, steps,
         )
-        return {"answer": text, "intent": "timeline", "actions": actions, "suggestions": self._suggestions()}
+        return {"answer": text, "intent": "sensitivity", "actions": actions, "suggestions": self._suggestions()}
 
+    # 设施举例回答：命中数与若干具体点位
     def _search(self, q, category, district, year, actions):
         keyword = self.extract_keyword(q) or None
         res = self.store.search(keyword=keyword or "", category=category,
@@ -290,8 +301,9 @@ class ChatEngine:
         if district:
             actions.append({"type": "focus", "district": district})
         return {"answer": text, "intent": intent, "actions": actions,
-                "suggestions": ["这些设施都在哪些区？", "按建设年份排序看看", "离覆盖盲区最近的设施有哪些"]}
+                "suggestions": ["这些设施都在哪些区？", "半径设多大合适", "离覆盖盲区最近的设施有哪些"]}
 
+    # 计数回答：某类别 / 某区县的设施数量
     def _count(self, s, category, district, actions):
         label = "设施" if category == "all" else category + "设施"
         scope = district or "全市"
@@ -313,6 +325,7 @@ class ChatEngine:
                     for b in s["breakdown"])
         return {"answer": text, "intent": "count", "actions": actions, "suggestions": self._suggestions()}
 
+    # 建议回答：把盲区、供需缺口与补点结论组织成可执行建议
     def _advice(self, s, actions):
         worst = s["worst"]
         patches = s["gap_patches"]
@@ -330,6 +343,7 @@ class ChatEngine:
             "%d. %s" % (i + 1, r) for i, r in enumerate(recs))
         return {"answer": text, "intent": "advice", "actions": actions, "suggestions": self._suggestions()}
 
+    # 总体态势回答：覆盖率、盲区、热点三句话
     def _overview(self, s, category, district, actions):
         label = "全部类别" if category == "all" else category
         policy = s.get("radius_policy") or {}
@@ -421,22 +435,33 @@ def build_report(analysis, category="all", radius=None, year=None):
     sections.append({"title": "覆盖盲区", "tag": "薄弱环节", "text": gap_text})
     sections.append({"title": "空间集聚", "tag": "热点识别", "text": 热点文案})
 
-    tl = s["timeline"]
+    sens = s["sensitivity"]
+    sup = s.get("supply") or {}
+    sit = s.get("siting") or {}
+    sup_city = sup.get("city") or {}
     sections.append({
-        "title": "时序演进",
-        "tag": "时空变化",
+        "title": "半径敏感性与步行达标率",
+        "tag": "口径稳健性",
         "text": (
-            "%d 年以来，设施由 %d 个增至 %d 个，覆盖率由 %s 提升至 %s，累计提高 %.1f 个百分点，"
-            "年均提升约 %.1f 个百分点。分阶段看，%d—%d 年增幅最明显，与同期城市扩张方向基本一致；"
-            "但覆盖率增幅低于设施数量增幅，说明新增点位仍偏向已覆盖区域。"
+            "设施点位来自高德 POI 2025 年快照，不含竣工年份，故不做建设时序，改看“半径设多大”的影响。"
+            "统一半径由 %d 米放宽到 %d 米时，面积覆盖率从 %s 升到 %s、人口覆盖率从 %s 升到 %s，"
+            "共提高 %.1f 个百分点，而且到 %d 米仍未收敛（最后一段 2000→3000 米仍提高 %.1f 个百分点）。"
+            "这说明覆盖率很大程度上由“半径口径”决定：把半径放大，指标会好看，但居民实际步行可达性并没有改善。"
+            "因此本平台另设一套更严格的口径——统一按 1 km 步行圈（约步行 15 分钟）判定达标："
+            "全市仅 %s 的常住人口在步行圈内，每万人设施 %.2f 处，距 80%% 达标线尚缺 %.1f 万人。"
         ) % (
-            tl[0]["year"], tl[0]["count"], tl[-1]["count"], pct(tl[0]["ratio"]), pct(tl[-1]["ratio"]),
-            (tl[-1]["ratio"] - tl[0]["ratio"]) * 100,
-            (tl[-1]["ratio"] - tl[0]["ratio"]) * 100 / max(1, tl[-1]["year"] - tl[0]["year"]),
-            tl[-2]["year"], tl[-1]["year"],
+            sens[0]["radius"], sens[-1]["radius"],
+            pct(sens[0]["ratio"]), pct(sens[-1]["ratio"]),
+            pct(sens[0]["pop_ratio"]), pct(sens[-1]["pop_ratio"]),
+            (sens[-1]["ratio"] - sens[0]["ratio"]) * 100,
+            sens[-1]["radius"],
+            (sens[-1]["ratio"] - sens[-2]["ratio"]) * 100,
+            pct(sup_city.get("pop_ratio", 0)), sup_city.get("per_wan", 0.0),
+            sup_city.get("gap_pop", 0.0),
         ),
     })
 
+    picks = sit.get("picks") or []
     recs = [
         "补点优先序：%s > %s > 其他外围区县，按盲区面积与人口规模排序投放新增设施。" % (
             worst["name"], ds[-2]["name"] if len(ds) > 1 else worst["name"]),
@@ -444,8 +469,14 @@ def build_report(analysis, category="all", radius=None, year=None):
             patches[0]["district"] if patches else worst["name"],
             patches[0]["area"] if patches else 0.0),
         "中心城区热点格网（%d 个）不再新增同类大型设施，转而以“微更新、嵌入式”方式补短板。" % s["hot_cells"],
-        "建立年度监测机制，用覆盖率、人口覆盖率、盲区面积三项指标考核各区县设施配置。",
     ]
+    if picks:
+        recs.append(
+            "用贪心最大覆盖在 1 km 步行口径下选出 %d 个首选点位（%s 等），可新增覆盖 %.1f 万人，"
+            "人口达标率由 %s 提升到 %s；因盲区人口稀疏，单点收益有限，宜与“设施提级、延长服务时间”组合使用。" % (
+                len(picks), "、".join(p["district"] for p in picks[:2]), sit.get("gain_pop", 0.0),
+                pct(sit["before"]["pop_ratio"]), pct(sit["after"]["pop_ratio"])))
+    recs.append("建立年度监测机制，用覆盖率、步行达标率、盲区面积三项指标考核各区县设施配置。")
     sections.append({
         "title": "优化建议",
         "tag": "决策支持",
