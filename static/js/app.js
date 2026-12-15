@@ -17,14 +17,14 @@
     category: 'all',
     district: 'all',
     level: 'all',
-    year: 2025,
     radius: null,
     page: 1,
     pageSize: 20,
-    layers: { district: true, facilities: true, buffer: true, gaps: false, hotspot: false },
+    layers: { district: true, facilities: true, buffer: true, gaps: false, hotspot: false, supply: false },
     basemap: 'vector',
     meta: null,
     analysis: null,
+    supply: null,
     lastFacilities: null
   };
 
@@ -34,29 +34,35 @@
   var groupBuffer = null;
   var groupGap = null;
   var groupHot = null;
+  var groupNearby = null;
+  var groupSiting = null;
   var charts = {};
   var catColors = {};
   var districtRatios = {};
   var isBusy = false;
 
   /* ------------------------------ 工具函数 ------------------------------ */
+  // HTML 转义：凡是要塞进 innerHTML 的字符串都过这一层，防止字段里带 < > 破坏结构
   function escapeHtml(text) {
     return String(text == null ? '' : text)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  // 百分比显示：空值/非法值统一显示 —，避免出现 NaN%
   function pct(v, digits) {
     if (v == null || isNaN(v)) return '—';
     return (v * 100).toFixed(digits == null ? 1 : digits) + '%';
   }
 
+  // 数值显示：按位数四舍五入，空值显示 —
   function num(v, digits) {
     if (v == null || isNaN(v)) return '—';
     return Number(v).toFixed(digits == null ? 0 : digits);
   }
 
   var toastTimer = null;
+  // 轻提示：3.2 秒自动淡出，type='err' 显示红色
   function toast(message, type) {
     var el = $('#toast');
     el.textContent = message;
@@ -68,6 +74,8 @@
   /**
    * 统一请求封装：15 秒超时 + 解析后端统一错误体
    */
+  // 统一请求封装：默认 15 秒超时、解析后端 {error:{message}} 结构，
+  //  把网络错误翻译成能看懂的中文提示，调用方只处理成功分支与提示文案
   function api(path, options, timeoutMs) {
     options = options || {};
     var controller = new AbortController();
@@ -89,6 +97,7 @@
       .then(function (data) { clearTimeout(timer); return data; }, function (err) { clearTimeout(timer); throw err; });
   }
 
+  // 地图上的“正在测算”遮罩；同时置 isBusy，避免用户连点触发并发请求
   function setLoading(on) {
     isBusy = on;
     var el = $('#mapLoading');
@@ -96,42 +105,103 @@
   }
 
   /* ------------------------------ 初始化 ------------------------------ */
+  // 冷启动提示：公网免费实例休眠后首访要 30–60 秒才响应，
+  // 这里显示遮罩 + 进度条 + 自动重试，避免用户误以为服务不可用。
+  var bootTimer = null;
+
+  // 更新冷启动遮罩的提示文案
+  function setBootTip(text) {
+    var el = $('#bootTip');
+    if (el) el.textContent = text;
+  }
+
+  // 冷启动进度条：60 秒内推进到 90%（表示还在等），连通后由 finishBoot 补满
+  function startBootProgress() {
+    var started = Date.now();
+    var bar = $('#bootBar');
+    clearInterval(bootTimer);
+    bootTimer = setInterval(function () {
+      // 60 秒内进度走到 90%，真正连通时直接补满
+      var p = Math.min(90, ((Date.now() - started) / 60000) * 90);
+      if (bar) bar.style.width = p.toFixed(1) + '%';
+    }, 500);
+  }
+
+  // 连接成功：进度补满、遮罩淡出并隐藏，让位给主界面
+  function finishBoot() {
+    clearInterval(bootTimer);
+    var bar = $('#bootBar');
+    if (bar) bar.style.width = '100%';
+    var veil = $('#bootVeil');
+    if (veil) {
+      veil.classList.add('done');
+      setTimeout(function () { veil.classList.add('hidden'); }, 260);
+    }
+  }
+
+  // 启动入口：带 3 次自动重试地拉 /api/meta（覆盖公网免费实例冷启动），成功后进入 onMeta
   function boot() {
-    api('/api/meta').then(function (meta) {
-      state.meta = meta;
-      state.year = meta.epochs[meta.epochs.length - 1];
-      meta.categories_meta.forEach(function (c) { catColors[c.name] = c.color; });
+    var tries = 0;
+    startBootProgress();
 
-      $('#pillFacility').textContent = meta.facility_total;
-      $('#pillDistrict').textContent = meta.districts.length;
-      $('#pillService').textContent = '服务在线';
-      $('#dotService').className = 'dot ok';
-      renderLlmStatus(meta.llm);
+    // 单次连接尝试：超时放宽到 90 秒；失败 5 秒后重试，连续 3 次才提示手动重连
+    function connect() {
+      tries += 1;
+      if (tries === 1) setBootTip('首次访问需唤醒云端实例（约 30–60 秒），请稍候…');
+      else setBootTip('第 ' + tries + ' 次尝试连接，服务可能仍在唤醒…');
 
-      buildCategoryChips();
-      buildDistrictSelect();
-      buildLayerList();
-      buildLegend();
-      buildYearTicks();
-      initMap();
-      bindEvents();
-
-      return Promise.all([loadDistricts(), refreshAll()]).then(function () {
-        loadServices(); // 服务发布信息在后台静默加载
-        loadChatSuggestions(['哪个区覆盖最差？', '还有哪些覆盖盲区？', '医疗设施正在往哪里集聚？']);
+      // 单次超时放宽到 90 秒，覆盖冷启动
+      api('/api/meta', null, 90000).then(function (meta) {
+        finishBoot();
+        onMeta(meta);
+      }).catch(function (err) {
+        if (tries < 3) {
+          setBootTip('服务正在唤醒，5 秒后自动重试（第 ' + tries + ' / 3 次）…');
+          setTimeout(connect, 5000);
+          return;
+        }
+        clearInterval(bootTimer);
+        $('#bootTitle').textContent = '暂时无法连接服务';
+        setBootTip(err && err.message ? err.message : '请检查网络后重试');
+        $('#bootRetry').classList.remove('hidden');
+        $('#bootRetry').onclick = function () { location.reload(); };
       });
+    }
+
+    connect();
+  }
+
+  // 元信息到手后的正式初始化：填顶栏、建控件、初始化地图、拉数据
+  function onMeta(meta) {
+    state.meta = meta;
+    meta.categories_meta.forEach(function (c) { catColors[c.name] = c.color; });
+
+    $('#pillFacility').textContent = meta.facility_total;
+    $('#pillDistrict').textContent = meta.districts.length;
+    $('#pillService').textContent = '服务在线';
+    $('#dotService').className = 'dot ok';
+    renderLlmStatus(meta.llm);
+    renderSnapshot(meta);
+
+    buildCategoryChips();
+    buildDistrictSelect();
+    buildLayerList();
+    buildLegend();
+    initMap();
+    bindEvents();
+
+    Promise.all([loadDistricts(), refreshAll()]).then(function () {
+      loadServices(); // 服务发布信息在后台静默加载
+      loadChatSuggestions(['哪个区覆盖最差？', '还有哪些覆盖盲区？', '医疗设施正在往哪里集聚？']);
     }).catch(function (err) {
-      $('#pillService').textContent = '服务未连接';
+      $('#pillService').textContent = '数据加载失败';
       $('#dotService').className = 'dot bad';
-      document.getElementById('map').innerHTML =
-        '<div style="padding:40px;color:#b3403a;font-size:13px;line-height:1.9">' +
-        '<b>无法加载系统数据</b><br>' + escapeHtml(err.message) +
-        '<br><br>请确认已在项目目录执行 <b>python serve.py</b>，然后刷新页面。</div>';
-      toast(err.message, 'err');
+      toast(err.message || '数据加载失败', 'err');
     });
   }
 
   /* ------------------------------ 左栏控件 ------------------------------ */
+  // 生成五类设施筛选按钮，点击切换 state.category 并重新检索
   function buildCategoryChips() {
     var wrap = $('#chipsCategory');
     var html = '<button class="chip active" data-cat="all">全部类别</button>';
@@ -164,6 +234,7 @@
     $('#rngRadius').disabled = true;
   }
 
+  // 区县下拉框：区县名来自后端 /api/meta，不在前端写死
   function buildDistrictSelect() {
     var sel = $('#selDistrict');
     var html = '<option value="all">全部区县</option>';
@@ -173,13 +244,15 @@
     sel.innerHTML = html;
   }
 
+  // 图层开关列表（行政区划/点位/服务圈/盲区/热点/达标率分级）
   function buildLayerList() {
     var rows = [
       { key: 'district', name: '行政区划', color: '#14507d' },
       { key: 'facilities', name: '设施点位', color: '#2f8bd6' },
       { key: 'buffer', name: '服务半径缓冲区', color: '#8fc3e8' },
       { key: 'gaps', name: '覆盖盲区', color: '#d9534f' },
-      { key: 'hotspot', name: '热点格网', color: '#c0392b' }
+      { key: 'hotspot', name: '热点格网', color: '#c0392b' },
+      { key: 'supply', name: '达标率分级', color: '#2f9e6e' }
     ];
     $('#layerList').innerHTML = rows.map(function (r) {
       return '<div class="layer-row">' +
@@ -195,6 +268,7 @@
     });
   }
 
+  // 图例：五类设施配色，颜色由后端统一给出，保证图例与点位一致
   function buildLegend() {
     var html = state.meta.categories_meta.map(function (c) {
       return '<span><i style="background:' + c.color + '"></i>' + escapeHtml(c.name) + '</span>';
@@ -202,17 +276,20 @@
     $('#legendCats').innerHTML = html;
   }
 
-  function buildYearTicks() {
-    $('#tlTicks').innerHTML = state.meta.epochs.map(function (y) { return '<span>' + y + '</span>'; }).join('');
-    var rng = $('#rngYear');
-    rng.max = state.meta.epochs.length - 1;
-    rng.value = state.meta.epochs.length - 1;
-    $('#lblYear').textContent = state.year + ' 年';
+  // 数据快照卡：说明点位来源、快照年份与清洗口径，也解释为什么没有逐年时序
+  function renderSnapshot(meta) {
+    // 地图左上角的数据快照卡：把来源、快照年份和点数摆在明面上，
+    // 避免使用者把 POI 快照误读成逐年统计
+    var year = meta.data_snapshot || '2025';
+    $('#lblSnap').textContent = year + ' 年快照';
+    var src = meta.data_source === 'amap' ? '高德开放平台 POI' : (meta.data_source || '本地数据');
+    $('#snapNote').innerHTML = src + ' · ' + meta.facility_total + ' 个设施点位<br><span class="tiny">不含竣工年份，改看半径敏感性</span>';
   }
 
   /* ------------------------------ 地图 ------------------------------ */
   var groupLabels = null;
 
+  // 初始化 Leaflet：底图、专题图层分组（点/服务圈/盲区/热点/建议点/身边设施）、缩放与比例尺
   function initMap() {
     map = L.map('map', {
       // 配置里的 center 是 [经度, 纬度]，Leaflet 需要 [纬度, 经度]，此处做一次换算
@@ -237,12 +314,15 @@
     groupBuffer = L.layerGroup().addTo(map);
     groupGap = L.layerGroup();
     groupHot = L.layerGroup();
+    groupNearby = L.layerGroup().addTo(map);
+    groupSiting = L.layerGroup().addTo(map);
     groupLabels = L.layerGroup().addTo(map);
 
     setBasemap(state.basemap);
   }
 
   var baseLayers = {};
+  // 底图切换：矢量 / 影像 / 无底图（无底图用于纯数据分析和断网演示）
   function setBasemap(kind) {
     if (!map) return;
     Object.keys(baseLayers).forEach(function (k) {
@@ -261,6 +341,7 @@
     document.getElementById('map').classList.toggle('no-basemap', kind === 'none');
   }
 
+  // 加载区县边界，按覆盖率或达标率着色，绑定悬浮高亮与点击定位
   function loadDistricts() {
     return api('/api/layers/districts').then(function (gj) {
       layerDistrict = L.geoJSON(gj, {
@@ -298,13 +379,22 @@
   }
 
   var ramp = ['#f4f8fd', '#dbe9f6', '#a8cdea', '#6aa6d4', '#2f74a8', '#14507d'];
+  // 覆盖率 → 颜色：单色由浅到深的顺序色阶，避免多色误导分类
   function ratioColor(r) {
     var idx = Math.min(ramp.length - 1, Math.max(0, Math.round((r || 0) * (ramp.length - 1))));
     return ramp[idx];
   }
 
+  // 区县样式：打开“达标率分级”时按四档上色，否则按覆盖率着色
   function districtStyle(feature) {
     var name = feature.properties.name;
+    // 打开“达标率分级”时，用 15 分钟步行达标率给区县分级设色（四档色带）
+    if (state.layers.supply && state.supply) {
+      var s = (state.supply.districts || []).filter(function (d) { return d.name === name; })[0];
+      if (s) {
+        return { color: '#3f6f9c', weight: 1.1, opacity: 0.7, fillColor: s.color, fillOpacity: 0.5 };
+      }
+    }
     var ratio = districtRatios[name];
     return {
       color: '#3f6f9c',
@@ -315,6 +405,7 @@
     };
   }
 
+  // 图层总开关：按 state.layers 增删图层，并联动图例显隐
   function syncLayers() {
     if (!map) return;
     if (state.layers.district) {
@@ -333,21 +424,34 @@
     else if (map.hasLayer(groupGap)) map.removeLayer(groupGap);
     if (state.layers.hotspot) { if (!map.hasLayer(groupHot)) groupHot.addTo(map); }
     else if (map.hasLayer(groupHot)) map.removeLayer(groupHot);
+
+    // 达标率分级必须叠在行政区划上，因此同时保证区划图层可见
+    var legendSupply = $('#legendSupply');
+    if (state.layers.supply) {
+      if (!map.hasLayer(layerDistrict)) layerDistrict.addTo(map);
+      layerDistrict.eachLayer(function (l) { l.setStyle(districtStyle(l.feature)); });
+      if (legendSupply) legendSupply.classList.remove('hidden');
+    } else if (legendSupply) {
+      legendSupply.classList.add('hidden');
+      if (state.layers.district) layerDistrict.eachLayer(function (l) { l.setStyle(districtStyle(l.feature)); });
+    }
   }
 
   /* ------------------------------ 检索与表格 ------------------------------ */
+  // 并行刷新检索结果 + 覆盖分析 + 供需达标率，统一开关遮罩
   function refreshAll() {
     if (isBusy) return Promise.resolve();
     setLoading(true);
-    return Promise.all([loadFacilities(), loadAnalysis()])
+    return Promise.all([loadFacilities(), loadAnalysis(), loadSupply()])
       .catch(function (err) { toast(err.message || '数据加载失败', 'err'); })
       .then(function () { setLoading(false); });
   }
 
+  // 按当前筛选条件拉检索结果（分页 20/50 条），同时刷新表格与地图点位
   function loadFacilities() {
     var q = new URLSearchParams({
       keyword: state.keyword, category: state.category, district: state.district,
-      level: state.level, year: state.year, page: state.page, page_size: state.pageSize
+      level: state.level, page: state.page, page_size: state.pageSize
     });
     return api('/api/facilities?' + q.toString()).then(function (data) {
       state.lastFacilities = data;
@@ -359,8 +463,10 @@
     });
   }
 
+  // 取类别配色，未知类别给默认蓝
   function catColor(cat) { return catColors[cat] || '#2f8bd6'; }
 
+  // 渲染结果表：名称/类别/区县/等级/地址/坐标 + 每行“定位”按钮
   function renderTable(data) {
     var tbody = $('#tableBody');
     if (!data.total) {
@@ -381,7 +487,7 @@
           '<td>' + escapeHtml(f.category) + '</td>' +
           '<td>' + escapeHtml(f.district) + '</td>' +
           '<td>' + escapeHtml(f.level) + '</td>' +
-          '<td>' + f.year + '</td>' +
+          '<td class="addr-cell">' + escapeHtml(f.address || '—') + '</td>' +
           '<td class="coord">' + f.lon.toFixed(4) + ', ' + f.lat.toFixed(4) + '</td>' +
           '<td><button class="row-btn" data-locate="' + escapeHtml(f.id) + '">定位</button></td>' +
           '</tr>';
@@ -399,6 +505,7 @@
     renderPager(data);
   }
 
+  // 渲染分页器：上一页、页码、下一页；页数多时省略中间页码
   function renderPager(data) {
     var pager = $('#pager');
     if (!data.total) { pager.innerHTML = ''; return; }
@@ -421,6 +528,7 @@
     });
   }
 
+  // 把当前页设施画成点，按类别着色，点击弹出信息卡
   function renderPoints(items) {
     groupPoints.clearLayers();
     items.forEach(function (f) {
@@ -431,7 +539,8 @@
       marker.bindPopup(
         '<div class="popup-card"><b>' + escapeHtml(f.name) + '</b><br>' +
         escapeHtml(f.category) + ' · ' + escapeHtml(f.district) + '<br>' +
-        '等级：' + escapeHtml(f.level || '—') + ' ｜ 建设年份：' + f.year + '<br>' +
+        '等级：' + escapeHtml(f.level || '—') + '<br>' +
+        '地址：' + escapeHtml(f.address || '—') + '<br>' +
         '服务半径：' + f.radius + ' m<br>坐标：' + f.lon.toFixed(4) + ', ' + f.lat.toFixed(4) + '</div>',
         { closeButton: true }
       );
@@ -439,6 +548,7 @@
     });
   }
 
+  // 按设施类型半径画服务圈（半透明圆），半径差异直接可见
   function renderBuffers(items) {
     groupBuffer.clearLayers();
     if (!items.length) return;
@@ -456,6 +566,7 @@
     });
   }
 
+  // 点击“定位”：地图飞到该设施并短暂闪烁标记
   function locateFacility(id) {
     var data = state.lastFacilities;
     if (!data) return;
@@ -469,20 +580,149 @@
     var marker = L.circleMarker([f.lat, f.lon], {
       radius: 9, color: '#fff', weight: 2.5, fillColor: catColor(f.category), fillOpacity: 1
     }).addTo(map);
-    marker.bindPopup('<b>' + escapeHtml(f.name) + '</b><br>' + escapeHtml(f.district) + ' · ' + f.year + ' 年').openPopup();
+    marker.bindPopup('<b>' + escapeHtml(f.name) + '</b><br>' + escapeHtml(f.district) + ' · ' + escapeHtml(f.category)).openPopup();
     setTimeout(function () { map.removeLayer(marker); }, 4500);
   }
 
+  /* ---------------------- 身边设施（15 分钟生活圈） ---------------------- */
+  // 身边设施入口：请求浏览器定位；用户拒绝或超时则退回地图中心点再查询
+  function locateNearby() {
+    var btn = $('#btnNearby');
+    $('#nearbyPanel').classList.remove('hidden');
+    $('#nearbyLoc').textContent = '正在获取位置…';
+    $('#nearbyList').innerHTML = '';
+    $('#nearbyFoot').textContent = '';
+    btn.disabled = true;
+
+    if (!navigator.geolocation) {
+      queryNearby(map.getCenter().lng, map.getCenter().lat, '浏览器不支持定位，按地图中心查询');
+      btn.disabled = false;
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      function (pos) {
+        queryNearby(pos.coords.longitude, pos.coords.latitude);
+        btn.disabled = false;
+      },
+      function () {
+        // 用户拒绝授权或定位超时：不弹死，改用地图中心，保证功能可用
+        queryNearby(map.getCenter().lng, map.getCenter().lat, '未获得定位权限，按地图中心查询');
+        btn.disabled = false;
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  }
+
+  // 按坐标查询身边设施并渲染面板
+  function queryNearby(lon, lat, note) {
+    if (note) $('#nearbyLoc').textContent = note;
+    api('/api/nearby?lon=' + lon + '&lat=' + lat + '&radius=1500').then(function (data) {
+      renderNearby(data, note);
+    }).catch(function (err) {
+      $('#nearbyLoc').textContent = '查询失败：' + (err.message || '未知错误');
+    });
+  }
+
+  // 距离显示：1 km 以上换算成公里，避免"1000 m 却判为超出步行圈"看起来自相矛盾
+  function fmtDist(m) {
+    return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
+  }
+
+  // 渲染身边设施面板：五类命中数与最近距离，步行圈内没有的类别标红提示缺失
+  function renderNearby(data, note) {
+    var loc = data.loc;
+    $('#nearbyLoc').textContent = (note ? note + '；' : '') + (loc.district || '研究区外') +
+      ' · ' + loc.lon.toFixed(4) + ', ' + loc.lat.toFixed(4);
+    $('#nearbyList').innerHTML = data.groups.map(function (g) {
+      var first = g.items[0];
+      return '<li class="nearby-row ' + (g.ok ? 'ok' : 'miss') + '">' +
+        '<i style="background:' + g.color + '"></i>' +
+        '<div><b>' + escapeHtml(g.category) + '</b>' +
+        (first
+          ? '<div class="meta">' + escapeHtml(first.name) + ' · ' + fmtDist(first.dist) +
+            (first.grade ? ' · ' + escapeHtml(first.grade) : '') + '</div>'
+          : '<div class="meta">1.5 km 内没有该类设施</div>') +
+        '<div class="meta">步行圈内 ' + g.in_walk + ' 处 · 半径内 ' + g.total + ' 处</div></div>' +
+        '<span class="flag">' + (g.ok ? '已覆盖' : '缺少') + '</span></li>';
+    }).join('');
+    $('#nearbyFoot').textContent = data.summary.popup;
+
+    // 地图表现：位置点 + 1000 m 步行圈（虚线）+ 1500 m 搜索圈
+    groupNearby.clearLayers();
+    L.circleMarker([loc.lat, loc.lon], {
+      pane: 'points', radius: 7, color: '#fff', weight: 2.5, fillColor: '#14507d', fillOpacity: 1
+    }).bindTooltip('我的位置', { direction: 'top' }).addTo(groupNearby);
+    L.circle([loc.lat, loc.lon], {
+      pane: 'buffer', radius: loc.walk_m, color: '#14507d', weight: 1.4, dashArray: '4 3',
+      fillOpacity: 0.045, fillColor: '#14507d', interactive: false
+    }).addTo(groupNearby);
+    L.circle([loc.lat, loc.lon], {
+      pane: 'buffer', radius: loc.radius, color: '#14507d', weight: 0.8, opacity: 0.5,
+      fillOpacity: 0.02, fillColor: '#14507d', interactive: false
+    }).addTo(groupNearby);
+    map.setView([loc.lat, loc.lon], Math.max(map.getZoom(), 13), { animate: true });
+  }
+
+  /* ---------------------- 盲区补点选址（贪心最大覆盖） ---------------------- */
+  // 生成盲区补点建议：调 /api/siting，按钮置灰防重复点击
+  function runSiting() {
+    var btn = $('#btnSiting');
+    btn.disabled = true;
+    $('#sitingBody').innerHTML = '<p class="placeholder">正在比较候选点位…</p>';
+    api('/api/siting?k=5&radius=1000').then(function (data) {
+      renderSiting(data);
+      btn.disabled = false;
+      btn.textContent = '重新生成';
+    }).catch(function (err) {
+      $('#sitingBody').innerHTML = '<p class="placeholder">生成失败：' + escapeHtml(err.message || '未知错误') + '</p>';
+      btn.disabled = false;
+    });
+  }
+
+  // 渲染补点结果：补点前后人口覆盖率、每个备选点的区县/建议类型/新增人口
+  function renderSiting(data) {
+    var b = data.before, a = data.after;
+    $('#sitingBody').innerHTML =
+      '<div class="siting-sum">补 <b>' + data.picks.length + '</b> 处，人口覆盖率 ' +
+      pct(b.pop_ratio) + ' → <b>' + pct(a.pop_ratio) + '</b>（+' + num(data.gain_pop, 1) + ' 万人）</div>' +
+      data.picks.map(function (p) {
+        return '<div class="siting-row"><span class="no">' + p.rank + '</span>' +
+          '<span class="txt"><b>' + escapeHtml(p.district) + '</b> ' +
+          p.lon.toFixed(3) + ', ' + p.lat.toFixed(3) +
+          '<br><em>建议建 ' + escapeHtml(p.suggest || '综合设施') + ' · 新增 ' +
+          num(p.gain_pop, 2) + ' 万人 · 累计 ' + pct(p.cum_pop_ratio) + '</em></span></div>';
+      }).join('');
+
+    groupSiting.clearLayers();
+    data.picks.forEach(function (p) {
+      L.marker([p.lat, p.lon], {
+        pane: 'points',
+        icon: L.divIcon({ className: '', html: '<div class="pin">' + p.rank + '</div>',
+                          iconSize: [20, 20], iconAnchor: [10, 10] })
+      }).bindTooltip('建议点位 ' + p.rank + '：' + p.district + ' · 新增 ' + num(p.gain_pop, 2) + ' 万人',
+                     { direction: 'top' }).addTo(groupSiting);
+      L.circle([p.lat, p.lon], {
+        pane: 'buffer', radius: data.radius, color: '#d9534f', weight: 1, dashArray: '3 3',
+        fillColor: '#d9534f', fillOpacity: 0.06, interactive: false
+      }).addTo(groupSiting);
+    });
+    if (data.picks.length) {
+      map.fitBounds(L.latLngBounds(data.picks.map(function (p) { return [p.lat, p.lon]; })), { padding: [60, 60] });
+    }
+  }
+
   /* ------------------------------ 分析 ------------------------------ */
+  // 地图底部口径条：类别 · 半径方案 · 数据快照，让读图的人知道口径
   function caliberText(data) {
     var cat = state.category === 'all' ? '全部类别' : state.category;
     var r = data && data.coverage && data.coverage.radii;
     var rt = (r && r.policy === 'uniform') ? ('统一半径 ' + r.uniform + ' 米') : '按设施类型半径';
-    return cat + ' · ' + rt + ' · ' + state.year + ' 年';
+    return cat + ' · ' + rt + ' · 2025 年快照';
   }
 
+  // 拉取覆盖分析，刷新 KPI、区县配色、盲区、热点与两张图表
   function loadAnalysis() {
-    var q = new URLSearchParams({ category: state.category, year: state.year });
+    var q = new URLSearchParams({ category: state.category });
     if (state.radius) q.set('radius', state.radius);
     return api('/api/analysis?' + q.toString()).then(function (data) {
       state.analysis = data;
@@ -496,6 +736,34 @@
     });
   }
 
+  // 拉取供需与达标率，刷新右侧达标率卡和图例
+  function loadSupply() {
+    return api('/api/supply?walk=1000&target=0.8').then(function (data) {
+      state.supply = data;
+      renderSupply(data);
+      if (state.layers.supply && map) {
+        layerDistrict.eachLayer(function (l) { l.setStyle(districtStyle(l.feature)); });
+      }
+    });
+  }
+
+  // 渲染 15 分钟步行达标率卡：全市一行 + 6 个区县按覆盖率降序
+  function renderSupply(data) {
+    var c = data.city;
+    $('#supplyCity').innerHTML = '全市 <b>' + pct(c.pop_ratio, 1) + '</b> 人口在 1 km 步行圈内 · ' +
+      '每万人 ' + c.per_wan + ' 处 · 缺口 ' + num(c.gap_pop, 1) + ' 万人';
+    $('#supplyList').innerHTML = '<div class="supply-row supply-head"><span class="nm">区县</span>' +
+      '<span></span><span class="pct">覆盖</span><span class="wan">处/万</span></div>' +
+      data.districts.map(function (d) {
+      return '<div class="supply-row" title="' + escapeHtml(d.name + ' · ' + d.tier + ' · 设施 ' + d.count + ' 处') + '">' +
+        '<span class="nm">' + escapeHtml(d.name) + '</span>' +
+        '<span class="track"><i style="width:' + Math.max(2, d.pop_ratio * 100) + '%;background:' + d.color + '"></i></span>' +
+        '<span class="pct">' + pct(d.pop_ratio, 1) + '</span>' +
+        '<span class="wan">' + d.per_wan.toFixed(1) + '</span></div>';
+    }).join('');
+  }
+
+  // 顶部四个 KPI：面积覆盖率、人口覆盖率、盲区、热点格网
   function renderKpis(data) {
     var c = data.coverage;
     $('#kpiCoverage').textContent = pct(c.ratio);
@@ -507,6 +775,7 @@
     $('#kpiHot').textContent = data.hotspots.hot_cells;
   }
 
+  // 缓存各区县覆盖率，作为区县图层默认着色依据
   function renderDistrictStyles(data) {
     districtRatios = {};
     data.districts.forEach(function (d) { districtRatios[d.name] = d.ratio; });
@@ -522,6 +791,7 @@
     });
   }
 
+  // 渲染盲区格网（红色半透明），只画盲区，减少数据量
   function renderGaps(gaps) {
     groupGap.clearLayers();
     if (!gaps || !gaps.cells) return;
@@ -535,6 +805,7 @@
 
   var hotColors = { '热点': '#c0392b', '次热': '#e8834a', '次冷': '#7aa9d8', '冷点': '#3d6fa8' };
 
+  // 渲染热点格网（五级色带），密度按分位数分级
   function renderHotspots(hot) {
     groupHot.clearLayers();
     if (!hot || !hot.cells) return;
@@ -548,11 +819,13 @@
   }
 
   /* ------------------------------ 图表 ------------------------------ */
+  // 图表惰性初始化：ECharts 实例只建一次，切页签回来不会重复建
   function ensureCharts() {
     if (!charts.district) charts.district = echarts.init($('#chartDistrict'));
     if (!charts.timeline) charts.timeline = echarts.init($('#chartTimeline'));
   }
 
+  // 刷新两张图：分区覆盖率条形图 + 半径敏感性双折线图（面积口径 / 人口口径）
   function updateCharts(data) {
     ensureCharts();
     var ds = data.districts;
@@ -582,37 +855,43 @@
       }]
     }, true);
 
-    var tl = data.timeline;
+    // 服务半径敏感性：横轴是统一半径（米），两条线分别看面积与人口覆盖率。
+    // 用非均匀的半径档位作为类目轴，刻度上直接标米数，避免对数轴造成的误读。
+    var sn = data.sensitivity || [];
     charts.timeline.setOption({
-      grid: { left: 38, right: 34, top: 12, bottom: 18 },
-      tooltip: { trigger: 'axis' },
+      grid: { left: 42, right: 16, top: 26, bottom: 20 },
+      legend: { top: 0, right: 4, itemWidth: 10, itemHeight: 8, textStyle: { fontSize: 9, color: '#7a8899' } },
+      tooltip: { trigger: 'axis', valueFormatter: function (v) { return v + '%'; } },
       xAxis: {
-        type: 'category', data: tl.map(function (t) { return t.year; }),
+        type: 'category', data: sn.map(function (t) { return t.radius + 'm'; }),
         axisLabel: { fontSize: 9, color: '#9aa8ba' }, axisLine: { lineStyle: { color: '#e5ebf3' } },
         axisTick: { show: false }
       },
-      yAxis: [
-        { type: 'value', max: 60, axisLabel: { formatter: '{value}%', fontSize: 8, color: '#9aa8ba' }, splitLine: { lineStyle: { color: '#f0f5fa' } }, axisLine: { show: false }, axisTick: { show: false } },
-        { type: 'value', axisLabel: { fontSize: 8, color: '#c7d3e0' }, splitLine: { show: false }, axisLine: { show: false }, axisTick: { show: false } }
-      ],
+      yAxis: {
+        type: 'value', max: 100, min: 0,
+        axisLabel: { formatter: '{value}%', fontSize: 8, color: '#9aa8ba' },
+        splitLine: { lineStyle: { color: '#f0f5fa' } }, axisLine: { show: false }, axisTick: { show: false }
+      },
       series: [
         {
-          name: '设施数', type: 'bar', yAxisIndex: 1, barWidth: 14,
-          data: tl.map(function (t) { return t.count; }),
-          itemStyle: { color: '#dbe9f7', borderRadius: [4, 4, 0, 0] }
-        },
-        {
-          name: '覆盖率', type: 'line', yAxisIndex: 0, smooth: true,
-          data: tl.map(function (t) { return +(t.ratio * 100).toFixed(1); }),
+          name: '面积覆盖率', type: 'line', smooth: true,
+          data: sn.map(function (t) { return +(t.ratio * 100).toFixed(1); }),
           symbol: 'circle', symbolSize: 5,
           lineStyle: { width: 2, color: '#14507d' }, itemStyle: { color: '#14507d' },
           areaStyle: { color: 'rgba(20,80,125,.07)' }
+        },
+        {
+          name: '人口覆盖率', type: 'line', smooth: true,
+          data: sn.map(function (t) { return +((t.pop_ratio || 0) * 100).toFixed(1); }),
+          symbol: 'circle', symbolSize: 4,
+          lineStyle: { width: 2, color: '#e0533d', type: 'dashed' }, itemStyle: { color: '#e0533d' }
         }
       ]
     }, true);
   }
 
   /* ------------------------------ AI 问答 ------------------------------ */
+  // 追加一条对话气泡（user / ai）
   function appendMessage(role, text) {
     var log = $('#chatLog');
     var el = document.createElement('div');
@@ -624,6 +903,7 @@
     return el;
   }
 
+  // 设置快捷提问按钮，点击即发送
   function loadChatSuggestions(items) {
     var wrap = $('#chatSuggest');
     wrap.innerHTML = items.map(function (q) {
@@ -634,6 +914,7 @@
     });
   }
 
+  // 发送提问：禁用发送键防重复提交，成功渲染回答 + 工具痕迹，失败给提示
   function sendChat(text) {
     text = (text || '').trim();
     if (!text) { toast('请输入问题'); return; }
@@ -645,7 +926,7 @@
     api('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: text, category: state.category, radius: state.radius, year: state.year })
+      body: JSON.stringify({ question: text, category: state.category, radius: state.radius })
     }, 60000).then(function (res) {
       typing.remove();
       var msg = appendMessage('ai', res.answer);
@@ -669,6 +950,7 @@
   }
 
   /* ------------------------------ 大模型状态 ------------------------------ */
+  // 显示当前模式：大模型在线（带模型名）或离线规则引擎，并说明降级原因
   function renderLlmStatus(llm) {
     state.llm = llm || {};
     var mode = $('#llmMode'), dot = $('#llmDot');
@@ -689,6 +971,7 @@
     $('#inpLlmKey').placeholder = llm.key ? ('已保存 ' + llm.key + '，留空则不修改') : '填入 API Key（仅保存在本机）';
   }
 
+  // 把工具调用痕迹、token 消耗等元信息挂到回答下面，方便答辩时展示“真的调了模型”
   function appendMeta(el, html) {
     var extra = document.createElement('div');
     extra.className = 'msg-meta';
@@ -700,8 +983,10 @@
   var wmsLayer = null;
   var WMS_ENDPOINT = 'https://ows.terrestris.de/osm/service';
 
+  // 写 API 页的输出区
   function apiOut(id, html) { $('#' + id).innerHTML = html; }
 
+  // 刷新外部 API / 大模型调用日志
   function loadCalls() {
     api('/api/ext/calls?limit=12').then(function (res) {
       var list = $('#callList');
@@ -728,6 +1013,7 @@
     }).catch(function (err) { $('#callList').innerHTML = '<p class="placeholder">' + escapeHtml(err.message) + '</p>'; });
   }
 
+  // 地址地理编码：调 Nominatim 代理，命中后地图定位
   function geoSearch() {
     var q = (($('#inpGeo') || {}).value || '').trim();
     if (q.length < 2) { toast('地址关键词至少 2 个字'); return; }
@@ -750,6 +1036,7 @@
     }).catch(function (err) { apiOut('outGeo', '调用失败：' + escapeHtml(err.message)); loadCalls(); });
   }
 
+  // 路网可达：调 OSRM 代理算驾车距离与时间，并在地图上画路径
   function routeCalc() {
     var from = ($('#inpRouteFrom').value || '').trim();
     var to = ($('#inpRouteTo').value || '').trim();
@@ -768,6 +1055,7 @@
     }).catch(function (err) { apiOut('outRoute', '调用失败：' + escapeHtml(err.message)); loadCalls(); });
   }
 
+  // 读取 WMS GetCapabilities 并列出可用图层
   function wmsLoad() {
     apiOut('outWms', '正在读取 GetCapabilities…');
     api('/api/geo/wms').then(function (res) {
@@ -777,6 +1065,7 @@
     }).catch(function (err) { apiOut('outWms', '调用失败：' + escapeHtml(err.message)); loadCalls(); });
   }
 
+  // 把 WMS 图层叠加到地图或从地图移除
   function wmsToggle() {
     var btn = $('#btnWmsLayer');
     if (wmsLayer) {
@@ -795,6 +1084,8 @@
   /**
    * 把 AI 返回的动作落到界面：联动筛选、定位区县、切换图层等
    */
+  // 执行大模型返回的地图动作：切类别/改半径/定位区县/高亮设施，
+  //  让“模型回答”和“地图变化”联动起来
   function applyActions(actions) {
     if (!actions.length) return;
     var needRefresh = false;
@@ -811,13 +1102,6 @@
         state.radius = a.radius;
         $('#rngRadius').value = Math.min(3000, Math.max(300, a.radius));
         $('#lblRadius').textContent = a.radius + ' 米';
-        needRefresh = true;
-      }
-      if (a.type === 'year') {
-        state.year = a.year;
-        var idx = state.meta.epochs.indexOf(a.year);
-        if (idx >= 0) $('#rngYear').value = idx;
-        $('#lblYear').textContent = a.year + ' 年';
         needRefresh = true;
       }
       if (a.type === 'layer') {
@@ -841,6 +1125,7 @@
     if (needRefresh) refreshAll();
   }
 
+  // 地图飞到指定区县
   function focusDistrict(name) {
     if (!layerDistrict) return;
     var target = null;
@@ -855,13 +1140,14 @@
   }
 
   /* ------------------------------ 研判报告 ------------------------------ */
+  // 生成六段式研判报告；失败时展示原因并允许重试，不留下空白面板
   function generateReport() {
     var body = $('#reportBody');
     var btn = $('#btnReport');
     btn.disabled = true;
     body.innerHTML = '<p class="placeholder">正在按六段式结构生成报告…</p>';
     switchTab('insight');
-    var q = new URLSearchParams({ category: state.category, year: state.year });
+    var q = new URLSearchParams({ category: state.category });
     if (state.radius) q.set('radius', state.radius);
     api('/api/ai/report?' + q.toString(), null, 120000).then(function (rep) {
       var html = '<div class="report-headline">' + escapeHtml(rep.headline) + '</div>';
@@ -882,6 +1168,7 @@
   }
 
   /* ------------------------------ 服务发布 ------------------------------ */
+  // 加载服务发布目录，并显示服务是否可用
   function loadServices() {
     api('/api/services').then(function (res) {
       var list = $('#serviceList');
@@ -912,6 +1199,7 @@
     });
   }
 
+  // 浏览器不给剪贴板权限时的兜底复制（临时 textarea + execCommand）
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
     ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -921,6 +1209,7 @@
   }
 
   /* ------------------------------ 标签页 ------------------------------ */
+  // 右侧页签切换（研判 / 问答 / API / 服务发布）
   function switchTab(name) {
     $$('.tab').forEach(function (t) { t.classList.toggle('active', t.getAttribute('data-tab') === name); });
     $$('.tab-pane').forEach(function (p) { p.classList.add('hidden'); });
@@ -930,11 +1219,13 @@
     if (name === 'api') loadCalls();
   }
 
+  // 窗口尺寸变化后重排图表，避免拉伸变形
   function resizeCharts() {
     Object.keys(charts).forEach(function (k) { if (charts[k]) charts[k].resize(); });
   }
 
   /* ------------------------------ 事件绑定 ------------------------------ */
+  // 集中绑定所有控件事件：一处维护，避免事件散落在各渲染函数里
   function bindEvents() {
     $('#btnSearch').addEventListener('click', doSearch);
     $('#inpKeyword').addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
@@ -957,16 +1248,6 @@
       });
     });
 
-    $('#rngYear').addEventListener('input', function (e) {
-      var y = state.meta.epochs[parseInt(e.target.value, 10)];
-      $('#lblYear').textContent = y + ' 年';
-    });
-    $('#rngYear').addEventListener('change', function (e) {
-      state.year = state.meta.epochs[parseInt(e.target.value, 10)];
-      state.page = 1;
-      refreshAll();
-    });
-
     $('#rngRadius').addEventListener('input', function (e) {
       state.radius = parseInt(e.target.value, 10);
       $('#lblRadius').textContent = state.radius + ' 米';
@@ -980,6 +1261,14 @@
       if (state.category !== 'all') loadAnalysis(); else refreshAll();
     });
     $('#btnRecalc').addEventListener('click', function () { refreshAll(); });
+
+    $('#btnNearby').addEventListener('click', function () { locateNearby(); });
+    $('#btnCloseNearby').addEventListener('click', function () {
+      $('#nearbyPanel').classList.add('hidden');
+      groupNearby.clearLayers();
+    });
+
+    $('#btnSiting').addEventListener('click', function () { runSiting(); });
 
     $$('.tab').forEach(function (tab) {
       tab.addEventListener('click', function () { switchTab(tab.getAttribute('data-tab')); });
@@ -1038,6 +1327,7 @@
     });
   }
 
+  // 执行检索：重置到第 1 页并刷新结果
   function doSearch() {
     state.keyword = $('#inpKeyword').value.trim();
     state.page = 1;
