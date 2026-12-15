@@ -9,6 +9,19 @@
 </head>
 <body>
 
+<!-- ===================== 冷启动遮罩 =====================
+     公网免费实例会休眠，唤醒约 30–60 秒；先给出明确提示与进度，
+     避免访问者把"正在唤醒"误判为"网站打不开"。连接成功后由 app.js 移除。 -->
+<div class="boot-veil" id="bootVeil">
+  <div class="boot-box">
+    <div class="spinner big"></div>
+    <h2 id="bootTitle">正在连接分析服务</h2>
+    <p id="bootTip">首次访问需唤醒云端实例（约 30–60 秒），请稍候…</p>
+    <div class="boot-bar"><i id="bootBar"></i></div>
+    <button class="btn primary sm hidden" id="bootRetry">重新连接</button>
+  </div>
+</div>
+
 <!-- ===================== 顶栏 ===================== -->
 <header class="topbar">
   <div class="brand">
@@ -27,7 +40,7 @@
     <span class="pill"><i class="dot ok" id="dotService"></i><span id="pillService">服务检测中</span></span>
     <span class="pill">设施 <b id="pillFacility">—</b> 个</span>
     <span class="pill">区县 <b id="pillDistrict">—</b> 个</span>
-    <span class="pill subtle">教学示例数据</span>
+    <span class="pill subtle" title="设施点位来自高德开放平台 POI，2025 年快照，检索日期 2026-12-15">高德 POI · 2025 快照</span>
   </div>
   <div class="topbar-actions">
     <button class="btn ghost" id="btnHelp">使用说明</button>
@@ -102,14 +115,19 @@
     <div id="map"></div>
 
     <div class="map-top">
-      <div class="card-float timeline">
+      <div class="card-float snap">
         <div class="tl-head">
-          <span>设施建设时序</span>
-          <b id="lblYear">2025 年</b>
+          <span>数据快照</span>
+          <b id="lblSnap">—</b>
         </div>
-        <input type="range" id="rngYear" min="0" max="4" step="1" value="4">
-        <div class="tl-ticks" id="tlTicks"></div>
+        <div class="snap-note" id="snapNote">设施点位加载中…</div>
       </div>
+
+      <!-- 身边设施查询：定位当前位置，判断 15 分钟生活圈是否配齐 -->
+      <button class="card-float btn-locate" id="btnNearby" title="定位到我，看看身边有什么">
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M12 8a4 4 0 100 8 4 4 0 000-8zm8.94 3A9.01 9.01 0 0013 3.06V1h-2v2.06A9.01 9.01 0 003.06 11H1v2h2.06A9.01 9.01 0 0011 20.94V23h2v-2.06A9.01 9.01 0 0020.94 13H23v-2h-2.06zM12 19a7 7 0 110-14 7 7 0 010 14z"/></svg>
+        身边设施
+      </button>
 
       <div class="card-float legend" id="legend">
         <div class="legend-title">图例</div>
@@ -118,12 +136,31 @@
         <div class="legend-row"><i class="swatch buffer"></i>服务半径</div>
         <div class="legend-row"><i class="swatch gap"></i>覆盖盲区</div>
         <div class="legend-row"><i class="swatch hot"></i>热点格网</div>
+        <div class="legend-supply hidden" id="legendSupply">
+          <div class="legend-sep"></div>
+          <div class="legend-title">达标率分级</div>
+          <div class="legend-row"><i class="swatch" style="background:#2f9e6e"></i>良好 ≥85%</div>
+          <div class="legend-row"><i class="swatch" style="background:#8fbf47"></i>基本 70–85%</div>
+          <div class="legend-row"><i class="swatch" style="background:#e8a33d"></i>不足 50–70%</div>
+          <div class="legend-row"><i class="swatch" style="background:#d9534f"></i>严重 &lt;50%</div>
+        </div>
       </div>
     </div>
 
     <div class="map-bottom card-float">
       <span class="caliber" id="caliber">全部类别 · 按设施类型半径 · 2025 年</span>
       <button class="link" id="btnRecalc">重新测算</button>
+    </div>
+
+    <!-- 身边设施面板：点击“身边设施”后出现 -->
+    <div class="nearby card-float hidden" id="nearbyPanel">
+      <div class="nearby-head">
+        <b>你身边的 15 分钟</b>
+        <button class="icon-btn" id="btnCloseNearby" aria-label="关闭">×</button>
+      </div>
+      <div class="nearby-loc" id="nearbyLoc">正在定位…</div>
+      <ul class="nearby-list" id="nearbyList"></ul>
+      <div class="nearby-foot" id="nearbyFoot"></div>
     </div>
 
     <div class="map-loading hidden" id="mapLoading"><span class="spinner"></span>正在测算…</div>
@@ -169,7 +206,23 @@
       </div>
 
       <div class="chart-card">
-        <div class="chart-head"><h3>建设时序演进</h3><span>覆盖率 / 设施数</span></div>
+        <div class="chart-head"><h3>15 分钟步行达标率</h3><span>1 km · 达标线 80%</span></div>
+        <div class="supply-city" id="supplyCity">—</div>
+        <div class="supply-list" id="supplyList"></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head">
+          <h3>盲区补点建议</h3>
+          <button class="btn tiny" id="btnSiting">生成</button>
+        </div>
+        <div id="sitingBody" class="siting-body">
+          <p class="placeholder">按 1 km 步行口径做贪心最大覆盖，给出新增覆盖人口最多的 5 个备选点位。</p>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head"><h3>服务半径敏感性</h3><span>统一半径 500–3000 米</span></div>
         <div id="chartTimeline" class="chart"></div>
       </div>
 
@@ -179,7 +232,7 @@
           <button class="btn small" id="btnReport">生成</button>
         </div>
         <div id="reportBody" class="report-body">
-          <p class="placeholder">点击“生成”，引擎会按总体态势、分区差异、覆盖盲区、空间集聚、时序演进、优化建议六段自动成文。</p>
+          <p class="placeholder">点击“生成”，引擎会按总体态势、分区差异、覆盖盲区、空间集聚、半径敏感性、优化建议六段自动成文。</p>
         </div>
       </div>
     </div>
@@ -295,7 +348,7 @@
             <th style="width:96px">类别</th>
             <th style="width:84px">区县</th>
             <th style="width:84px">等级</th>
-            <th style="width:74px">建设年份</th>
+            <th>地址</th>
             <th style="width:150px">坐标（经,纬）</th>
             <th style="width:62px">操作</th>
           </tr>
@@ -319,12 +372,13 @@
       <ol class="help-list">
         <li><b>可视化表达</b>：左侧“底图数据源”可在矢量底图与影像底图间切换；打开“行政区划”“设施点位”“服务半径”图层，即得到矢量 + 影像两类数据源的专题表达。</li>
         <li><b>批量检索</b>：输入“医院”“小学”等关键词，叠加类别、区县、等级条件，结果在底部表格分页展示，同时在地图上批量打点。</li>
-        <li><b>智能时空分析</b>：拖动时间轴回溯建设年份，调整统一服务半径，右侧即给出覆盖率、盲区、热点与聚类结果。</li>
+        <li><b>智能时空分析</b>：调整统一服务半径或选择类别，右侧即给出覆盖率、盲区、热点、聚类与服务半径敏感性曲线；数据来自高德 POI 2025 年快照，不含竣工年份，故不提供建设时序回溯。</li>
         <li><b>AI 问答</b>：切到“AI 问答”，用自然语言提问，例如“哪个区覆盖最差”“还有哪些盲区”，回答会带出实时指标并联动地图。</li>
         <li><b>研判报告</b>：点击“生成”，六段式报告自动成文，可用于课程汇报。</li>
+        <li><b>身边设施</b>：点地图上方“身边设施”，浏览器定位后按五类给出最近的设施与距离，并用 1 km 步行圈判断哪一类缺失；拒绝定位时按地图中心查询。</li>
         <li><b>服务发布</b>：“服务发布”页列出已发布的 GeoJSON 服务地址，支持跨域加载。</li>
       </ol>
-      <p class="tiny">口径说明：可达性采用“设施服务半径直线缓冲区 + 1 km 格网”统计，未接入路网；设施数据为教学示例（模拟生成）。</p>
+      <p class="tiny">口径说明：可达性采用“设施服务半径直线缓冲区 + 1 km 格网”统计，未接入路网；设施点位来自高德开放平台 POI 2025 年快照（检索日期 2026-12-15），仅用于课程演示。</p>
     </div>
   </div>
 </div>
