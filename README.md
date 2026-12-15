@@ -178,12 +178,16 @@ python scripts/quick_stats.py # 复现报告里的全部数字
 
 ## 九、公网部署（Render）
 
-1. 仓库：`https://github.com/Kinghaoran666/geoaccess-ai`（main 分支，push 后自动重建）；
+1. 仓库：`https://github.com/Kinghaoran666/geoaccess-ai`（main 分支）；
 2. Render：Web Service，Build `pip install -r requirements.txt`，Start `python serve.py`；
 3. 环境变量：`LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`（仓库不含 Key）、`PORT` 由平台注入；
-4. 免费实例 15 分钟无访问会休眠，唤醒约 30–60 秒——前端 `boot()` 带 3 次自动重试与进度条，
+4. **自动部署**：Render 的 Auto-Deploy 设为 `On Commit`，但仓库未安装 GitHub App webhook，
+   push 不会自动触发重建，因此 `scripts/deploy_github.py` 在推送成功后主动调用 Render
+   Deploy Hook（读环境变量 `RENDER_DEPLOY_HOOK` 或本地 `.render_hook`，该文件已加入
+   `.gitignore`）发起一次部署；只想推代码不重建时加 `--no-deploy`；
+5. 免费实例 15 分钟无访问会休眠，唤醒约 30–60 秒——前端 `boot()` 带 3 次自动重试与进度条，
    避免访问者误判站点不可用；
-5. 域名固定，`docs/公网访问二维码.png` 长期有效。
+6. 域名固定，`docs/公网访问二维码.png` 长期有效。
 
 ## 十、已知局限
 
