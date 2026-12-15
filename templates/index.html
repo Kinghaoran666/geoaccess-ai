@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoAccess AI · {{ city }}公共服务设施可达性分析平台</title>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+
+<!-- ===================== 顶栏 ===================== -->
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M12 2C7.6 2 4 5.6 4 10c0 6 8 12 8 12s8-6 8-12c0-4.4-3.6-8-8-8z" fill="#fff" opacity=".92"/>
+        <circle cx="12" cy="10" r="3.2" fill="#14507d"/>
+      </svg>
+    </div>
+    <div class="brand-text">
+      <h1>GeoAccess AI</h1>
+      <p>{{ city }}公共服务设施可达性与覆盖分析平台</p>
+    </div>
+  </div>
+  <div class="topbar-meta">
+    <span class="pill"><i class="dot ok" id="dotService"></i><span id="pillService">服务检测中</span></span>
+    <span class="pill">设施 <b id="pillFacility">—</b> 个</span>
+    <span class="pill">区县 <b id="pillDistrict">—</b> 个</span>
+    <span class="pill subtle">教学示例数据</span>
+  </div>
+  <div class="topbar-actions">
+    <button class="btn ghost" id="btnHelp">使用说明</button>
+    <button class="btn primary" id="btnHeaderReport">生成研判报告</button>
+  </div>
+</header>
+
+<!-- ===================== 主工作台 ===================== -->
+<main class="shell">
+
+  <!-- ---------- 左栏：检索 + 图层 ---------- -->
+  <aside class="panel left" id="panelLeft">
+    <section class="card">
+      <div class="card-head">
+        <h2>数据检索</h2>
+        <span class="hint">批量展示 / 分页</span>
+      </div>
+
+      <label class="field-label" for="inpKeyword">关键词</label>
+      <div class="search-row">
+        <input id="inpKeyword" type="text" maxlength="40" placeholder="如：医院、小学、海州区">
+        <button class="btn primary sm" id="btnSearch">检索</button>
+      </div>
+
+      <label class="field-label">设施类别</label>
+      <div class="chips" id="chipsCategory"></div>
+
+      <div class="two-col">
+        <label class="field-label" for="selDistrict">所属区县
+          <select id="selDistrict"></select>
+        </label>
+        <label class="field-label" for="selLevel">设施等级
+          <select id="selLevel">
+            <option value="all">全部等级</option>
+            <option value="市级">市级</option>
+            <option value="社区级">社区级</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="mini-stats" id="miniStats">
+        <span><b>—</b> 条命中</span>
+        <span>覆盖 <b>—</b> 个区县</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>地图图层</h2><span class="hint">数据源 / 专题</span></div>
+
+      <div class="field-label">底图数据源</div>
+      <div class="seg" id="segBasemap">
+        <button class="active" data-base="vector">矢量底图</button>
+        <button data-base="imagery">影像底图</button>
+        <button data-base="none">无底图</button>
+      </div>
+
+      <div class="layer-list" id="layerList"></div>
+
+      <div class="radius-box">
+        <div class="radius-head">
+          <span>统一服务半径</span>
+          <b id="lblRadius">按类型默认</b>
+        </div>
+        <input type="range" id="rngRadius" min="300" max="3000" step="100" value="1000">
+        <button class="link" id="btnRadiusReset">恢复按设施类型默认半径</button>
+      </div>
+    </section>
+  </aside>
+
+  <!-- ---------- 中栏：地图 ---------- -->
+  <section class="map-wrap">
+    <div id="map"></div>
+
+    <div class="map-top">
+      <div class="card-float timeline">
+        <div class="tl-head">
+          <span>设施建设时序</span>
+          <b id="lblYear">2025 年</b>
+        </div>
+        <input type="range" id="rngYear" min="0" max="4" step="1" value="4">
+        <div class="tl-ticks" id="tlTicks"></div>
+      </div>
+
+      <div class="card-float legend" id="legend">
+        <div class="legend-title">图例</div>
+        <div id="legendCats" class="legend-cats"></div>
+        <div class="legend-sep"></div>
+        <div class="legend-row"><i class="swatch buffer"></i>服务半径</div>
+        <div class="legend-row"><i class="swatch gap"></i>覆盖盲区</div>
+        <div class="legend-row"><i class="swatch hot"></i>热点格网</div>
+      </div>
+    </div>
+
+    <div class="map-bottom card-float">
+      <span class="caliber" id="caliber">全部类别 · 按设施类型半径 · 2025 年</span>
+      <button class="link" id="btnRecalc">重新测算</button>
+    </div>
+
+    <div class="map-loading hidden" id="mapLoading"><span class="spinner"></span>正在测算…</div>
+  </section>
+
+  <!-- ---------- 右栏：智能研判 / 问答 / 服务 ---------- -->
+  <aside class="panel right">
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-tab="insight">智能研判</button>
+      <button class="tab" data-tab="chat">AI 问答</button>
+      <button class="tab" data-tab="api">API 服务</button>
+      <button class="tab" data-tab="service">服务发布</button>
+    </div>
+
+    <!-- 研判 -->
+    <div class="tab-pane" id="pane-insight">
+      <div class="kpis">
+        <div class="kpi">
+          <span class="kpi-label">面积覆盖率</span>
+          <b class="kpi-value" id="kpiCoverage">—</b>
+          <span class="kpi-foot" id="kpiCoverageFoot">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">人口覆盖率</span>
+          <b class="kpi-value" id="kpiPop">—</b>
+          <span class="kpi-foot" id="kpiPopFoot">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">覆盖盲区</span>
+          <b class="kpi-value" id="kpiGap">—</b>
+          <span class="kpi-foot" id="kpiGapFoot">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">热点格网</span>
+          <b class="kpi-value" id="kpiHot">—</b>
+          <span class="kpi-foot" id="kpiHotFoot">—</span>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head"><h3>分区覆盖率</h3><span>面积口径</span></div>
+        <div id="chartDistrict" class="chart"></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head"><h3>建设时序演进</h3><span>覆盖率 / 设施数</span></div>
+        <div id="chartTimeline" class="chart"></div>
+      </div>
+
+      <div class="report-card">
+        <div class="chart-head">
+          <h3>AI 研判报告</h3>
+          <button class="btn small" id="btnReport">生成</button>
+        </div>
+        <div id="reportBody" class="report-body">
+          <p class="placeholder">点击“生成”，引擎会按总体态势、分区差异、覆盖盲区、空间集聚、时序演进、优化建议六段自动成文。</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 问答 -->
+    <div class="tab-pane hidden" id="pane-chat">
+      <div class="ai-mode">
+        <span class="dot" id="llmDot"></span>
+        <span id="llmMode">检测大模型…</span>
+        <button class="btn tiny" id="btnLlmCfg">配置</button>
+      </div>
+      <div class="llm-form hidden" id="llmForm">
+        <label>服务商<input id="inpLlmProvider" placeholder="火山方舟（豆包）"></label>
+        <label>Base URL<input id="inpLlmBase" placeholder="https://ark.cn-beijing.volces.com/api/v3"></label>
+        <label>模型 / 接入点 ID<input id="inpLlmModel" placeholder="如 ep-2024xxxx 或 deepseek-chat"></label>
+        <label>API Key<input id="inpLlmKey" type="password" placeholder="仅保存在本机 data/llm_config.json"></label>
+        <div class="llm-actions">
+          <button class="btn primary sm" id="btnLlmSave">保存并启用</button>
+          <button class="btn sm" id="btnLlmCancel">取消</button>
+        </div>
+      </div>
+      <div class="chat-log" id="chatLog">
+        <div class="msg ai">
+          <div class="msg-role">智能助手</div>
+          <div class="msg-text">你好，我由大模型驱动，可自主调用后端的时空分析工具（覆盖统计、分区排名、盲区识别、设施检索等）来回答。试试下面的快捷提问。</div>
+        </div>
+      </div>
+      <div class="chat-suggest" id="chatSuggest"></div>
+      <div class="chat-input">
+        <textarea id="inpChat" rows="2" placeholder="如：哪个区医疗覆盖最差？（Enter 发送）"></textarea>
+        <button class="btn primary sm" id="btnSend">发送</button>
+      </div>
+    </div>
+
+    <!-- API 服务：外部地理信息服务与大模型调用 -->
+    <div class="tab-pane hidden" id="pane-api">
+      <div class="api-card">
+        <div class="chart-head"><h3>地址地理编码</h3><span>Nominatim</span></div>
+        <div class="api-row">
+          <input id="inpGeo" placeholder="如：连云港市海州区朝阳东路">
+          <button class="btn small" id="btnGeo">检索</button>
+        </div>
+        <div class="api-out" id="outGeo">输入地址后点击检索，返回真实经纬度。</div>
+      </div>
+
+      <div class="api-card">
+        <div class="chart-head"><h3>路网可达时间</h3><span>OSRM</span></div>
+        <div class="api-row">
+          <input id="inpRouteFrom" placeholder="起点 经度,纬度">
+          <input id="inpRouteTo" placeholder="终点（默认选中设施）">
+        </div>
+        <div class="api-row">
+          <button class="btn small" id="btnRouteSel">起点用当前位置</button>
+          <button class="btn small" id="btnRoute">计算驾车路径</button>
+        </div>
+        <div class="api-out" id="outRoute">先在地图上点击定位，或手动填写坐标。</div>
+      </div>
+
+      <div class="api-card">
+        <div class="chart-head"><h3>WMS 地图服务</h3><span>OGC WMS</span></div>
+        <div class="api-row">
+          <button class="btn small" id="btnWms">读取 GetCapabilities</button>
+          <button class="btn small" id="btnWmsLayer">叠加到地图</button>
+        </div>
+        <div class="api-out" id="outWms">可读取 terrestris OSM-WMS 图层清单并叠加。</div>
+      </div>
+
+      <div class="api-card">
+        <div class="chart-head"><h3>调用日志</h3><button class="btn tiny" id="btnCalls">刷新</button></div>
+        <div class="call-list" id="callList"><p class="placeholder">暂无调用记录</p></div>
+      </div>
+    </div>
+
+    <!-- 服务发布 -->
+    <div class="tab-pane hidden" id="pane-service">
+      <div class="service-status card-inner">
+        <div>
+          <h3>平台服务地址</h3>
+          <p>服务已在本机发布，可直接用浏览器或 GIS 客户端访问。</p>
+        </div>
+        <span class="badge ok" id="serviceBadge">检测中</span>
+      </div>
+      <div class="service-list" id="serviceList"></div>
+      <div class="note">以上接口均支持跨域访问（CORS），可在 QGIS / ArcGIS / Leaflet 中作为 GeoJSON 数据源直接加载。</div>
+    </div>
+  </aside>
+
+  <!-- ---------- 底部：检索结果表 ---------- -->
+  <section class="table-panel">
+    <div class="table-head">
+      <div class="table-title">
+        <h2>检索结果</h2>
+        <span id="tableSummary">共 0 条</span>
+      </div>
+      <div class="table-tools">
+        <label class="page-size">每页
+          <select id="selPageSize">
+            <option value="10">10</option>
+            <option value="20" selected>20</option>
+            <option value="50">50</option>
+          </select>
+          条
+        </label>
+        <div class="pager" id="pager"></div>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th style="width:26px"></th>
+            <th>设施名称</th>
+            <th style="width:96px">类别</th>
+            <th style="width:84px">区县</th>
+            <th style="width:84px">等级</th>
+            <th style="width:74px">建设年份</th>
+            <th style="width:150px">坐标（经,纬）</th>
+            <th style="width:62px">操作</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody">
+          <tr><td colspan="8" class="empty">正在加载…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<!-- ===================== 使用说明弹窗 ===================== -->
+<div class="modal hidden" id="modalHelp">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>使用说明</h2>
+      <button class="icon-btn" id="btnCloseHelp" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <ol class="help-list">
+        <li><b>可视化表达</b>：左侧“底图数据源”可在矢量底图与影像底图间切换；打开“行政区划”“设施点位”“服务半径”图层，即得到矢量 + 影像两类数据源的专题表达。</li>
+        <li><b>批量检索</b>：输入“医院”“小学”等关键词，叠加类别、区县、等级条件，结果在底部表格分页展示，同时在地图上批量打点。</li>
+        <li><b>智能时空分析</b>：拖动时间轴回溯建设年份，调整统一服务半径，右侧即给出覆盖率、盲区、热点与聚类结果。</li>
+        <li><b>AI 问答</b>：切到“AI 问答”，用自然语言提问，例如“哪个区覆盖最差”“还有哪些盲区”，回答会带出实时指标并联动地图。</li>
+        <li><b>研判报告</b>：点击“生成”，六段式报告自动成文，可用于课程汇报。</li>
+        <li><b>服务发布</b>：“服务发布”页列出已发布的 GeoJSON 服务地址，支持跨域加载。</li>
+      </ol>
+      <p class="tiny">口径说明：可达性采用“设施服务半径直线缓冲区 + 1 km 格网”统计，未接入路网；设施数据为教学示例（模拟生成）。</p>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/js/app.js"></script>
+</body>
+</html>
