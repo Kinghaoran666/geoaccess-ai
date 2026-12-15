@@ -24,11 +24,12 @@ OK = []
 FAIL = []
 
 
-def get(path, expect=200, label=None):
+def get(path, expect=200, label=None, timeout=20):
     # 路径中的中文按 URL 规范转义（safe 保留已有的 %XX 与分隔符，避免二次编码）
+    # timeout 可按接口放宽：大模型成文类接口（报告、问答）单次通常 10~40 秒
     url = BASE + urllib.parse.quote(path, safe="/?&=:,%")
     try:
-        with urllib.request.urlopen(url, timeout=20) as resp:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
             body = resp.read().decode("utf-8")
             code = resp.status
     except urllib.error.HTTPError as e:
@@ -212,12 +213,12 @@ def main():
         assert res["intent"] == "empty"
 
     # 7. 研判报告
-    rep = get("/api/ai/report?category=all", label="研判报告")
+    rep = get("/api/ai/report?category=all", label="研判报告", timeout=120)
     if rep:
         assert len(rep["sections"]) == 6
         print("  报告段落=%d 结论=%s" % (len(rep["sections"]), rep["headline"]))
     rep2 = get("/api/ai/report?category=" + urllib.parse.quote("公园绿地") + "&radius=2000",
-               label="研判报告-单类别")
+               label="研判报告-单类别", timeout=120)
     if rep2:
         assert len(rep2["sections"]) == 6
 
