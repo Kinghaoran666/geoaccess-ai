@@ -1,0 +1,18 @@
+# Render 部署蓝图（Render 识别到此文件会自动填好构建与启动参数）
+services:
+  - type: web
+    name: geoaccess-ai
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python serve.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: LLM_BASE_URL
+        value: https://dashscope.aliyuncs.com/compatible-mode/v1
+      - key: LLM_MODEL
+        value: qwen-plus
+      # API Key 不放进仓库，部署后在 Render 控制台手动填写
+      - key: LLM_API_KEY
+        sync: false
