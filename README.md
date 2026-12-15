@@ -80,7 +80,9 @@ GeoAccess-AI/
 │  ├─ quick_stats.py             一键复现报告里的全部数字
 │  ├─ selftest.py                40 项接口自检（含大模型与外部 API）
 │  ├─ test_agent.py              工具调用回路单测（假 LLM，不烧 token）
-│  ├─ shoot.py / shoot_*.py      Playwright 截图（docs/ui-*.png）
+│  ├─ shoot.py / shoot_*.py      Playwright 截图（docs/ui-*.png，含冷启动与公网首屏）
+│  ├─ check_comments.py          统计注释占比（源代码评分自查，当前 12.4%）
+│  ├─ deploy_github.py           用 Contents API 把站点文件同步到 GitHub（Render 自动重建）
 │  ├─ draw_arch.py               架构图（PIL）
 │  └─ build_doc5.py              按实验四模板生成《实验五》报告
 └─ docs/
