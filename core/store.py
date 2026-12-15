@@ -99,19 +99,28 @@ class DataStore:
         for f in items:
             cat_count[f["category"]] = cat_count.get(f["category"], 0) + 1
 
+        # 批量展示用的点位：默认全量返回（4236 条在 Canvas 渲染下无压力）。
+        # 极端查询（如超大关键词命中）超过 MAP_CAP 时按等距抽样，保证各类别、
+        # 各区县都能在图上出现，而不是只画出数据表里靠前的那一片。
+        MAP_CAP = 6000
+        if total <= MAP_CAP:
+            map_items = items
+        else:
+            stride = max(1, total // MAP_CAP)
+            map_items = items[::stride][:MAP_CAP]
+
         return {
             "total": total,
             "page": page,
             "page_size": page_size,
             "pages": pages,
             "items": page_items,
-            # 批量展示用的全量点位（最多 1200 个，避免极端查询撑爆响应）
             "map_items": [{
                 "id": f["id"], "name": f["name"], "lon": f["lon"], "lat": f["lat"],
                 "category": f["category"], "district": f["district"],
                 "year": f["year"], "radius": f["radius"],
-            } for f in items[:1200]],
-            "map_truncated": total > 1200,
+            } for f in map_items],
+            "map_truncated": total > MAP_CAP,
             "aggregate": {
                 "by_category": cat_count,
                 "districts": len({f["district"] for f in items}),
