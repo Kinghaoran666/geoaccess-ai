@@ -2,7 +2,10 @@
   "city": "连云港市",
   "province": "江苏省",
   "adcode": "320700",
-  "center": [119.16, 34.6],
+  "center": [
+    119.16,
+    34.6
+  ],
   "zoom": 10,
   "geo": "data/lianyungang_districts.geojson",
   "facilities": "data/facilities.json",
@@ -22,5 +25,5 @@
     "灌云县": 0.55,
     "灌南县": 0.45
   },
-  "facility_total": 480
+  "facility_total": 4236
 }
