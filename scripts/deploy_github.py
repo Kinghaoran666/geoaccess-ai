@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """把当前工作目录的站点文件同步到 GitHub 仓库（Contents API 逐文件 PUT）。
 
-用法：TOKEN=xxx python scripts/_deploy.py
-说明：只同步运行站点所需文件（不含 docs/、data/llm_config.json、tools/）；
-      Render 会在 push 后自动重建，域名不变。
+用法：GH_TOKEN=xxx python scripts/deploy_github.py
+说明：只同步运行站点所需文件（不含 docs/、data/llm_config.json、tools/）。
+      Render 侧的 GitHub webhook 未建立（仓库 hooks 为空），push 本身不会触发重建，
+      所以推送成功后本脚本会调用 Render 的 Deploy Hook（环境变量 RENDER_DEPLOY_HOOK
+      或本地文件 .render_hook）主动发起一次部署，域名不变。
 """
 import base64
 import json
@@ -69,6 +71,34 @@ def call(method, url, payload=None):
         return exc.code, {"raw": body[:300]}
 
 
+def trigger_render():
+    """推送完成后调用 Render Deploy Hook，让公网服务立即用新代码重建。"""
+    hook = os.environ.get("RENDER_DEPLOY_HOOK", "").strip()
+    if not hook:
+        path = os.path.join(ROOT, ".render_hook")
+        if os.path.exists(path):
+            hook = open(path, encoding="utf-8").read().strip()
+    if not hook:
+        print("未配置 RENDER_DEPLOY_HOOK / .render_hook，跳过自动部署；请到 Render 手动 Deploy")
+        return
+    req = urllib.request.Request(hook, data=b"{}", method="POST", headers={
+        "Content-Type": "application/json",
+        "User-Agent": "geoaccess-deploy",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = resp.read().decode("utf-8", "ignore")
+            deploy_id = ""
+            try:
+                deploy_id = json.loads(body).get("deploy", {}).get("id", "")
+            except Exception:
+                pass
+            print("已触发 Render 部署 %s %s" % (resp.status, deploy_id))
+            print("进度：https://dashboard.render.com/web/srv-dcgeatafngtc73e353a0/deploys")
+    except Exception as exc:  # 部署触发失败不影响代码已推送的事实
+        print("触发 Render 部署失败：%s（可到控制台手动 Deploy）" % exc)
+
+
 def main():
     if not TOKEN:
         sys.exit("缺少 GH_TOKEN 环境变量")
@@ -93,6 +123,8 @@ def main():
             print("FAIL %-41s %s %s" % (rel, status, info))
             sys.exit(1)
     print("完成：%d 个文件已提交到 %s" % (ok, REPO))
+    if "--no-deploy" not in sys.argv:
+        trigger_render()
 
 
 if __name__ == "__main__":
