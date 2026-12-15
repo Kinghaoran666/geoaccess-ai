@@ -50,6 +50,7 @@ FILES = [
     "scripts/fetch_amap_facilities.py",
     "scripts/shoot_boot.py",
     "scripts/shoot_public.py",
+    "scripts/check_kpi.py",
     "scripts/deploy_github.py",
     "scripts/check_comments.py",
 ]
