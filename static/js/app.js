@@ -439,11 +439,18 @@
 
   /* ------------------------------ 检索与表格 ------------------------------ */
   // 并行刷新检索结果 + 覆盖分析 + 供需达标率，统一开关遮罩
+  // 免费实例刚唤醒时接口偶发超时，失败后先静默重试一次，仍失败才提示
   function refreshAll() {
     if (isBusy) return Promise.resolve();
     setLoading(true);
-    return Promise.all([loadFacilities(), loadAnalysis(), loadSupply()])
-      .catch(function (err) { toast(err.message || '数据加载失败', 'err'); })
+    var run = function () { return Promise.all([loadFacilities(), loadAnalysis(), loadSupply()]); };
+    return run()
+      .catch(function () {
+        return new Promise(function (resolve) { setTimeout(resolve, 3000); }).then(run);
+      })
+      .catch(function (err) {
+        toast((err.message || '数据加载失败') + '，稍等几秒后重试即可', 'err');
+      })
       .then(function () { setLoading(false); });
   }
 
@@ -453,7 +460,7 @@
       keyword: state.keyword, category: state.category, district: state.district,
       level: state.level, page: state.page, page_size: state.pageSize
     });
-    return api('/api/facilities?' + q.toString()).then(function (data) {
+    return api('/api/facilities?' + q.toString(), {}, 60000).then(function (data) {
       state.lastFacilities = data;
       renderTable(data);
       renderPoints(data.map_items || []);
@@ -721,10 +728,11 @@
   }
 
   // 拉取覆盖分析，刷新 KPI、区县配色、盲区、热点与两张图表
+  // 免费实例刚唤醒时 CPU 被限流，首帧分析可能远超 15 秒，这里放宽到 60 秒
   function loadAnalysis() {
     var q = new URLSearchParams({ category: state.category });
     if (state.radius) q.set('radius', state.radius);
-    return api('/api/analysis?' + q.toString()).then(function (data) {
+    return api('/api/analysis?' + q.toString(), {}, 60000).then(function (data) {
       state.analysis = data;
       renderKpis(data);
       renderDistrictStyles(data);
@@ -736,9 +744,9 @@
     });
   }
 
-  // 拉取供需与达标率，刷新右侧达标率卡和图例
+  // 拉取供需与达标率，刷新右侧达标率卡和图例（同样放宽到 60 秒）
   function loadSupply() {
-    return api('/api/supply?walk=1000&target=0.8').then(function (data) {
+    return api('/api/supply?walk=1000&target=0.8', {}, 60000).then(function (data) {
       state.supply = data;
       renderSupply(data);
       if (state.layers.supply && map) {
@@ -771,7 +779,9 @@
     $('#kpiPop').textContent = pct(c.pop_ratio);
     $('#kpiPopFoot').textContent = '覆盖 ' + num(c.covered_pop, 1) + ' 万人（总 ' + num(c.total_pop, 0) + ' 万）';
     $('#kpiGap').textContent = num(data.gaps.area) + ' km²';
-    $('#kpiGapFoot').textContent = '占 ' + pct(data.gaps.percent) + ' · ' + data.gaps.patch_count + ' 片';
+    // 盲区连片数说明两件事：全图共多少片、图上标出的是面积最大的几片
+    $('#kpiGapFoot').textContent = '占 ' + pct(data.gaps.percent) + ' · 前 ' +
+      (data.gaps.patches ? data.gaps.patches.length : 8) + ' 片 / 共 ' + data.gaps.patch_count + ' 片';
     $('#kpiHot').textContent = data.hotspots.hot_cells;
   }
 
