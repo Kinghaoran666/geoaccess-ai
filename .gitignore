@@ -9,3 +9,4 @@ __pycache__/
 venv/
 *.zip
 启动系统.bat
+.render_hook
