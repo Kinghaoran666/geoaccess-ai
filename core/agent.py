@@ -4,7 +4,7 @@ AI Agent：大模型 + 工具调用（Function Calling）
 =================================================
 设计思路：数字不能靠模型“编”，必须由本地分析引擎算出来后喂给它。
 因此把分析能力包装成 6 个工具，让大模型自己决定调用哪个：
-  get_summary / rank_districts / list_gaps / search_facilities / get_timeline / get_clusters
+  get_summary / rank_districts / list_gaps / search_facilities / get_sensitivity / get_clusters / get_supply / nearby
 外加 set_view（不下发执行，只把动作回传给前端联动地图）。
 
 对话流程：system 提示 → 用户问题 → 模型返回 tool_calls → 本地执行 → 结果回填 →
@@ -93,8 +93,32 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "get_timeline",
-            "description": "查询 2000/2010/2015/2020/2025 五个时点的覆盖率与设施累计数量，用于回答趋势类问题。",
+            "name": "get_supply",
+            "description": "查询各区县“供需比”和“15 分钟步行达标率”：每万人设施数、人口覆盖率、是否达到 80% 达标线、缺口人口。用于回答“哪个区配套最缺”“按步行 15 分钟达标吗”。",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "nearby",
+            "description": "查询某个坐标周边 15 分钟生活圈内的设施：按五类分组给出最近点位与距离，并判断哪类缺失。用于回答“我附近有什么医院”“这里配套齐不齐”。坐标未知时先向用户询问位置名称，再用 geocode 工具换算。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "lon": {"type": "number", "description": "经度，如 119.16"},
+                    "lat": {"type": "number", "description": "纬度，如 34.60"},
+                    "radius": {"type": "integer", "description": "搜索半径（米），默认 1500"}
+                },
+                "required": ["lon", "lat"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sensitivity",
+            "description": "查询服务半径敏感性：统一半径从 500 米扫到 3000 米时，面积覆盖率与人口覆盖率如何变化。用于回答“半径该设多大”“放宽半径能提升多少覆盖”类问题。",
             "parameters": {
                 "type": "object",
                 "properties": {"category": {"type": "string", "enum": ["all", "医疗卫生", "基础教育", "文化服务", "体育健身", "公园绿地"]}}
@@ -131,7 +155,10 @@ TOOLS = [
 ]
 
 
+# LLMAgent：把分析引擎包装成工具交给大模型。模型只负责「选工具 + 组织语言」，
+# 所有数字由 Python 算完回填，从机制上避免模型编造数据。
 class LLMAgent:
+    # 依赖注入：分析引擎、检索库、区县名列表、大模型客户端、外部服务日志
     def __init__(self, engine, store, districts, llm, external=None):
         self.engine = engine
         self.store = store
@@ -141,9 +168,11 @@ class LLMAgent:
 
     # ------------------------------ 工具实现 ------------------------------ #
     @staticmethod
+    # 百分比格式化：None 安全，统一 1 位小数
     def _pct(x):
         return round(float(x or 0) * 100, 1)
 
+    # 工具 get_summary：总体覆盖率 / 盲区 / 热点 / 聚类的一句话事实
     def _summary(self, category="all", year=2025, radius=None):
         s = self.engine.summary(category, radius, year or 2025)
         r = s["radius_policy"]
@@ -165,6 +194,7 @@ class LLMAgent:
             "worst_district": {"name": s["worst"]["name"], "area_pct": self._pct(s["worst"]["ratio"])},
         }
 
+    # 工具 rank_districts：按面积覆盖率给区县排序
     def _rank(self, category="all", year=2025):
         s = self.engine.summary(category, None, year or 2025)
         return {
@@ -174,6 +204,7 @@ class LLMAgent:
             "note": "按面积覆盖率降序；population_pct 为人口加权覆盖率",
         }
 
+    # 工具 list_gaps：最大几片盲区的面积与涉及区县
     def _gaps(self, category="all", year=2025, top=3):
         s = self.engine.summary(category, None, year or 2025)
         patches = s["gap_patches"][:max(1, min(int(top or 3), 8))]
@@ -188,6 +219,7 @@ class LLMAgent:
                     "此时面积不等于任一区县自身面积",
         }
 
+    # 工具 search_facilities：检索命中数与前几条具体点位（给模型举例用）
     def _search(self, keyword="", category="all", district="all", limit=5):
         query = {"keyword": keyword, "category": category or "all",
                  "district": district or "all", "year": 2025, "page": 1,
@@ -201,13 +233,56 @@ class LLMAgent:
                        "lon": round(f["lon"], 4), "lat": round(f["lat"], 4)} for f in data["items"]],
         }
 
-    def _timeline(self, category="all"):
+    def _sensitivity(self, category="all"):
+        """服务半径敏感性：返回 6 档半径下的面积/人口覆盖率与两端差值。"""
         s = self.engine.summary(category, None, 2025)
         return {"category": category,
-                "points": [{"year": t["year"], "coverage_pct": self._pct(t["ratio"]),
-                            "facility_count": t.get("count")} for t in s["timeline"]],
+                "points": [{"radius_m": p["radius"],
+                            "area_coverage_pct": self._pct(p["ratio"]),
+                            "population_coverage_pct": self._pct(p["pop_ratio"])}
+                           for p in s["sensitivity"]],
                 "gain_pct_points": round(s["gain"] * 100, 1)}
 
+    def _supply(self):
+        """供需平衡：区县每万人设施数与 15 分钟步行达标率，只给模型必要的字段。"""
+        s = self.engine.supply()
+        return {
+            "walk_m": s["walk_m"],
+            "target": s["target"],
+            "city": s["city"],
+            "districts": [{
+                "name": d["name"], "count": d["count"], "per_wan": d["per_wan"],
+                "population_coverage_pct": round(d["pop_ratio"] * 100, 1),
+                "tier": d["tier"], "ok": d["ok"], "gap_pop": d["gap_pop"],
+            } for d in s["districts"]],
+        }
+
+    def _nearby(self, lon, lat, radius=None):
+        """身边设施：把引擎结果压成模型好引用的结构，避免整段点位灌进上下文。"""
+        try:
+            lon = float(lon)
+            lat = float(lat)
+        except (TypeError, ValueError):
+            return {"error": "需要有效的经纬度（lon/lat），若只有地名请先用 geocode 换算"}
+        r = self.engine.nearby(lon, lat, int(radius or 1500))
+        if r["loc"]["district"] == "研究区外":
+            return {"error": "该坐标不在连云港市研究区内，本项目只覆盖连云港市 6 个区县"}
+        return {
+            "location": r["loc"],
+            "popup": r["summary"]["popup"],
+            "ok_count": r["summary"]["ok_count"],
+            "missing": r["summary"]["missing"],
+            "groups": [{
+                "category": g["category"],
+                "nearest_m": g["nearest"],
+                "count_in_walk": g["in_walk"],
+                "total_in_radius": g["total"],
+                "ok": g["ok"],
+                "nearest_name": g["items"][0]["name"] if g["items"] else None,
+            } for g in r["groups"]],
+        }
+
+    # 工具 get_clusters：DBSCAN 主要簇及其主导类别
     def _clusters(self, category="all"):
         s = self.engine.summary(category, None, 2025)
         return {
@@ -218,6 +293,8 @@ class LLMAgent:
                           "lon": round(c["lon"], 4), "lat": round(c["lat"], 4)} for c in s["clusters"]],
         }
 
+    # 工具分发：按函数名调用对应实现；未知工具返回错误对象而不是抛异常，
+    #  这样模型能看到错误并自行换一个工具重试。
     def execute(self, name, args):
         args = args or {}
         category = args.get("category") or "all"
@@ -232,8 +309,12 @@ class LLMAgent:
         if name == "search_facilities":
             return self._search(args.get("keyword", ""), category, args.get("district", "all"),
                                 args.get("limit", 5))
-        if name == "get_timeline":
-            return self._timeline(category)
+        if name == "get_sensitivity":
+            return self._sensitivity(category)
+        if name == "get_supply":
+            return self._supply()
+        if name == "nearby":
+            return self._nearby(args.get("lon"), args.get("lat"), args.get("radius"))
         if name == "get_clusters":
             return self._clusters(category)
         if name == "set_view":
@@ -257,6 +338,8 @@ class LLMAgent:
                    ("统一 %d 米" % ctx["radius"]) if ctx.get("radius") else "按设施类型默认",
                    ctx.get("year", 2025), "、".join(self.districts)))
 
+    # 问答主循环：最多 3 轮 Function Calling，第 3 轮强制收口成文；
+    #  配置缺失/网络异常时抛 LLMError，由 app 层回落离线引擎。
     def ask(self, question, ctx=None):
         """返回 {answer, mode, model, tool_calls, actions, usage, ms}；未配置大模型返回 None。"""
         if not self.llm.available:
@@ -313,7 +396,9 @@ class LLMAgent:
             "districts": self._rank(category, year),
             "gaps": self._gaps(category, year, 3),
             "clusters": self._clusters(category),
-            "timeline": self._timeline(category),
+            "radius_sensitivity": self._sensitivity(category),
+            "walk_access": self._supply(),
+            "siting": self.engine.siting(5, 1000),
         }
         prompt = (
             "下面是 GeoAccess AI 分析引擎算出的连云港市公共服务设施覆盖分析结果（JSON）。\n"
@@ -323,9 +408,12 @@ class LLMAgent:
             '{"title": "分区差异", "tag": "空间分异", "text": "..."}, '
             '{"title": "覆盖盲区", "tag": "薄弱环节", "text": "..."}, '
             '{"title": "空间集聚", "tag": "热点识别", "text": "..."}, '
-            '{"title": "时序演进", "tag": "时空变化", "text": "..."}, '
+            '{"title": "半径敏感性与步行达标率", "tag": "口径稳健性", "text": "..."}, '
             '{"title": "优化建议", "tag": "补点方向", "text": "..."}]}\n'
             "要求：每段 80~130 字；数字只能引用 JSON 中的值，不要自行做加减、增速或占比推算；"
+            "“步行达标率”段要用 walk_access 里的 1 km 步行口径数字（全市人口覆盖率、每万人设施数、缺口人口）"
+            "并说明它比分级半径口径更严格；"
+            "优化建议段要引用 siting.picks 中的具体区县、建议设施类型与新增覆盖人口；"
             "不要写“加快/放缓”“占比过半”这类趋势与比例判断，只用“升至/降至/为”陈述；"
             "盲区若 cross_district=true，要写成“以某区县为主、跨区县连片的盲区”，不能把该面积当作单个区县的面积；"
             "不要写 JSON 中没有的乡镇名、街道名或方位推测；"
