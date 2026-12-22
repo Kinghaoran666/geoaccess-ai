@@ -41,6 +41,162 @@
   var districtRatios = {};
   var isBusy = false;
 
+  /* ------------------------------ 可分享视图（URL hash） ------------------------------
+     把筛选条件、图层、底图与地图视野写进地址栏：复制链接给别人，对方打开就是
+     同一张图；报告里也能写“复现链接”，比只贴截图更有说服力。
+     写法用 history.replaceState，不产生历史记录，浏览器回退不会一步一步退。 */
+  var DEFAULT_LAYERS = ['district', 'facilities', 'buffer'];
+  var hashView = { lat: null, lng: null, zoom: null };
+  var viewReady = false; // 初始视野就位后才开始记录，避免把自动合成写进链接
+  var hashTimer = null;
+  var lastHash = '';
+
+  // 解析 #c=医疗卫生&d=海州区&… 形式的键值对，畸形 hash 一律当没有
+  function readHash() {
+    var raw = String(location.hash || '').replace(/^#/, '');
+    var out = {};
+    if (!raw) return out;
+    try {
+      new URLSearchParams(raw).forEach(function (v, k) { out[k] = v; });
+    } catch (e) { return {}; }
+    return out;
+  }
+
+  // 首次加载时把 hash 里的状态灌进 state（必须在建控件之前执行）
+  function applyHashToState(o) {
+    if (!o) return;
+    if (o.c) state.category = o.c;
+    if (o.d) state.district = o.d;
+    if (o.l) state.level = o.l;
+    if (o.k) state.keyword = o.k;
+    var r = parseInt(o.r, 10);
+    if (r >= 300 && r <= 3000) state.radius = r;
+    var ps = parseInt(o.ps, 10);
+    if (ps === 10 || ps === 20 || ps === 50) state.pageSize = ps;
+    var page = parseInt(o.p, 10);
+    if (page >= 1) state.page = page;
+    if (['vector', 'imagery', 'none'].indexOf(o.b) >= 0) state.basemap = o.b;
+    if (o.ly) {
+      var on = o.ly.split(',');
+      Object.keys(state.layers).forEach(function (k) { state.layers[k] = on.indexOf(k) >= 0; });
+    }
+    // 视野只在带 ll+z 时采用，否则仍按全市域自动合成
+    if (o.ll && o.z) {
+      var pt = o.ll.split(',').map(Number);
+      var z = Number(o.z);
+      if (pt.length === 2 && !isNaN(pt[0]) && !isNaN(pt[1]) && z) {
+        hashView = { lat: pt[0], lng: pt[1], zoom: z };
+      }
+    }
+  }
+
+  function serializeHash() {
+    var p = new URLSearchParams();
+    if (state.category !== 'all') p.set('c', state.category);
+    if (state.district !== 'all') p.set('d', state.district);
+    if (state.level !== 'all') p.set('l', state.level);
+    if (state.radius && state.category !== 'all') p.set('r', state.radius);
+    if (state.keyword) p.set('k', state.keyword);
+    if (state.page > 1) p.set('p', state.page);
+    if (state.pageSize !== 20) p.set('ps', state.pageSize);
+    if (state.basemap !== 'vector') p.set('b', state.basemap);
+    var on = Object.keys(state.layers).filter(function (k) { return state.layers[k]; });
+    if (on.join(',') !== DEFAULT_LAYERS.join(',')) p.set('ly', on.join(','));
+    if (hashView.lat != null) {
+      p.set('ll', hashView.lat.toFixed(4) + ',' + hashView.lng.toFixed(4));
+      p.set('z', String(hashView.zoom));
+    }
+    return p.toString();
+  }
+
+  // 合并短时间内的多次状态变化（滑块拖动、连续点图层），避免刷爆地址栏
+  function writeHash(immediate) {
+    if (hashTimer) { clearTimeout(hashTimer); hashTimer = null; }
+    var run = function () {
+      var next = serializeHash();
+      if (!next && !location.hash) return;
+      if (next === lastHash) return;
+      lastHash = next;
+      try {
+        history.replaceState(null, '', location.pathname + location.search + (next ? '#' + next : ''));
+      } catch (e) { location.hash = next; }
+    };
+    if (immediate) run();
+    else hashTimer = setTimeout(run, 260);
+  }
+
+  applyHashToState(readHash());
+
+  // 复制当前视图链接：写一次 hash 再取整条地址
+  function shareView() {
+    writeHash(true);
+    var url = location.href;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(function () {
+        toast('已复制，别人打开就是这张图');
+      }).catch(function () { fallbackCopy(url); });
+    } else {
+      fallbackCopy(url);
+    }
+  }
+
+  /* ------------------------------ 手机端底部抽屉 ------------------------------
+     手机上地图占满屏，检索/研判/结果三块面板改成抽屉，由底部四个按钮切换；
+     DOM 不复制，只切 class，桌面端完全不受影响。 */
+  var mobileQuery = window.matchMedia('(max-width:820px)');
+  var sheetMap = { left: '#panelLeft', right: '#panelRight', table: '#panelTable' };
+  var openSheetName = null;
+
+  function isMobileView() { return mobileQuery.matches; }
+
+  // 给三块面板注入抓手条（标题 + 关闭），只在手机端显示
+  function initMobileSheets() {
+    var titles = { left: '数据检索与图层', right: '智能研判', table: '检索结果' };
+    Object.keys(sheetMap).forEach(function (key) {
+      var el = $(sheetMap[key]);
+      if (!el || $('.sheet-grip', el)) return;
+      var grip = document.createElement('div');
+      grip.className = 'sheet-grip';
+      grip.innerHTML = '<i class="grip-bar"></i><b>' + titles[key] + '</b>' +
+        '<button class="icon-btn" aria-label="收起">×</button>';
+      grip.querySelector('.icon-btn').addEventListener('click', function () { closeSheet(); });
+      el.insertBefore(grip, el.firstChild);
+    });
+  }
+
+  function openSheet(name) {
+    if (!isMobileView() || !sheetMap[name]) return;
+    Object.keys(sheetMap).forEach(function (key) {
+      var el = $(sheetMap[key]);
+      if (el) el.classList.toggle('open', key === name);
+    });
+    openSheetName = name;
+    $$('.mob-btn').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-sheet') === name); });
+    if (name === 'right') setTimeout(resizeCharts, 280);
+    if (name === 'table') setTimeout(function () { if (map) map.invalidateSize(); }, 280);
+  }
+
+  function closeSheet() {
+    Object.keys(sheetMap).forEach(function (key) {
+      var el = $(sheetMap[key]);
+      if (el) el.classList.remove('open');
+    });
+    openSheetName = null;
+    $$('.mob-btn').forEach(function (b) { b.classList.remove('active'); });
+  }
+
+  function toggleSheet(name) {
+    if (openSheetName === name) closeSheet(); else openSheet(name);
+  }
+
+  // 视口从手机切回桌面时，清掉抽屉状态，避免面板停在半空
+  mobileQuery.addEventListener('change', function () {
+    if (!isMobileView()) {
+      closeSheet();
+      setTimeout(function () { if (map) map.invalidateSize(); resizeCharts(); }, 60);
+    }
+  });
+
   /* ------------------------------ 工具函数 ------------------------------ */
   // HTML 转义：凡是要塞进 innerHTML 的字符串都过这一层，防止字段里带 < > 破坏结构
   function escapeHtml(text) {
@@ -190,9 +346,15 @@
     initMap();
     bindEvents();
 
+    // 从链接进入时把状态回填到控件上，避免“地图按海州画、控件却写着全部”
+    $('#inpKeyword').value = state.keyword || '';
+    $('#selLevel').value = state.level;
+    $('#selPageSize').value = String(state.pageSize);
+
     Promise.all([loadDistricts(), refreshAll()]).then(function () {
       loadServices(); // 服务发布信息在后台静默加载
       loadChatSuggestions(['哪个区覆盖最差？', '还有哪些覆盖盲区？', '医疗设施正在往哪里集聚？']);
+      writeHash(true); // 首屏把当前状态写进地址，直接复制就是一可用链接
     }).catch(function (err) {
       $('#pillService').textContent = '数据加载失败';
       $('#dotService').className = 'dot bad';
@@ -201,15 +363,32 @@
   }
 
   /* ------------------------------ 左栏控件 ------------------------------ */
+  // 半径滑块与类别联动：全部类别只能按类型默认，单类别才允许统一半径
+  function syncRadiusControl() {
+    var rng = $('#rngRadius');
+    var lbl = $('#lblRadius');
+    if (!rng || !lbl || !state.meta) return;
+    if (state.category === 'all') {
+      rng.disabled = true;
+      rng.value = 1000;
+      lbl.textContent = '按设施类型默认';
+      return;
+    }
+    rng.disabled = false;
+    rng.value = state.radius || (state.meta.default_radius[state.category] || 1000);
+    lbl.textContent = state.radius ? state.radius + ' 米' : '按设施类型默认';
+  }
+
   // 生成五类设施筛选按钮，点击切换 state.category 并重新检索
   function buildCategoryChips() {
     var wrap = $('#chipsCategory');
-    var html = '<button class="chip active" data-cat="all">全部类别</button>';
+    var html = '<button class="chip' + (state.category === 'all' ? ' active' : '') + '" data-cat="all">全部类别</button>';
     state.meta.categories_meta.forEach(function (c) {
-      html += '<button class="chip" data-cat="' + escapeHtml(c.name) + '">' +
+      html += '<button class="chip' + (state.category === c.name ? ' active' : '') + '" data-cat="' + escapeHtml(c.name) + '">' +
         '<i class="cdot" style="background:' + c.color + '"></i>' + escapeHtml(c.name) + '</button>';
     });
     wrap.innerHTML = html;
+    syncRadiusControl();
     $$('.chip', wrap).forEach(function (chip) {
       chip.addEventListener('click', function () {
         $$('.chip', wrap).forEach(function (c) { c.classList.remove('active'); });
@@ -217,21 +396,10 @@
         state.category = chip.getAttribute('data-cat');
         state.radius = null;
         state.page = 1;
-        var rng = $('#rngRadius');
-        var lbl = $('#lblRadius');
-        if (state.category === 'all') {
-          rng.disabled = true;
-          lbl.textContent = '按设施类型默认';
-        } else {
-          rng.disabled = false;
-          var def = state.meta.default_radius[state.category] || 1000;
-          rng.value = def;
-          lbl.textContent = '按设施类型默认';
-        }
+        syncRadiusControl();
         refreshAll();
       });
     });
-    $('#rngRadius').disabled = true;
   }
 
   // 区县下拉框：区县名来自后端 /api/meta，不在前端写死
@@ -242,6 +410,9 @@
       html += '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
     });
     sel.innerHTML = html;
+    // 若链接里带了区县，下拉框要显示同一项，避免“地图是海州、下拉写着全部”
+    sel.value = state.district;
+    if (sel.value !== state.district) { state.district = 'all'; sel.value = 'all'; }
   }
 
   // 图层开关列表（行政区划/点位/服务圈/盲区/热点/达标率分级）
@@ -309,8 +480,8 @@
       pane.style.zIndex = 390 + i * 12;
     });
     map.getPane('districts').style.pointerEvents = 'auto';
-    // 缩放变化时重刷格网与缓冲区样式，避免放大后盲区/服务圈糊满整屏
-    map.on('zoomend', function () { restyleGrids(); restyleBuffers(); });
+    // 缩放变化时重刷格网、服务圈与点位样式，避免放大后盲区/服务圈糊满整屏
+    map.on('zoomend', function () { restyleGrids(); restyleBuffers(); restylePoints(); });
 
     groupPoints = L.layerGroup().addTo(map);
     groupBuffer = L.layerGroup().addTo(map);
@@ -321,6 +492,13 @@
     groupLabels = L.layerGroup().addTo(map);
 
     setBasemap(state.basemap);
+    // 视野记录：用户拖动或缩放后，把中心与层级写进链接（初始自动合成阶段不记）
+    map.on('moveend', function () {
+      if (!viewReady) return;
+      var c = map.getCenter();
+      hashView = { lat: c.lat, lng: c.lng, zoom: map.getZoom() };
+      writeHash();
+    });
     // 调试出口：浏览器控制台可用 GeoAccess.map / GeoAccess.state / GeoAccess.layers()
     // 检查图层与状态；scripts/diag_map.py 也靠它定位视野
     window.GeoAccess = { map: map, state: state, layers: function () {
@@ -329,6 +507,39 @@
   }
 
   var baseLayers = {};
+
+  // 瓦片容错：高德有 4 个瓦片子域，某一个节点偶发断连（网络抖动、节点被限流）时，
+  // 换下一个子域重试，避免底图上留下灰色空白块；重试 3 次仍失败就放弃，不无限刷。
+  function resilientTiles(layer) {
+    var order = ['1', '3', '2', '4'];
+    layer.on('tileerror', function (e) {
+      var img = e.tile;
+      if (!img || !img.src) return;
+      var tries = parseInt(img.getAttribute('data-retry') || '0', 10);
+      if (tries >= 3) return;
+      img.setAttribute('data-retry', String(tries + 1));
+      var src = String(img.src).split('&_r=')[0];
+      var cur = (src.match(/web(?:rd|st)0([1-4])/) || [])[1] || '1';
+      var next = order[(order.indexOf(cur) + 1) % order.length];
+      src = src.replace(/(web(?:rd|st)0)[1-4]/, '$1' + next);
+      // Leaflet 只在自身回调里加 leaflet-tile-loaded 才让瓦片可见；
+      // 手工换 src 重取成功后要自己补这个类，否则图片下载到了也还是隐藏的
+      img.addEventListener('load', function () {
+        img.classList.add('leaflet-tile-loaded');
+      }, { once: true });
+      window.setTimeout(function () { img.src = src + '&_r=' + Date.now(); }, 400 + tries * 500);
+    });
+    // 兜底：首屏 3.5 秒后若仍有没加载出来的瓦片，整体重取一次（只做一次，不循环）
+    window.setTimeout(function () {
+      if (!layer._map) return;
+      var pane = layer._map.getPane('tilePane');
+      if (!pane) return;
+      var bad = pane.querySelectorAll('.leaflet-tile:not(.leaflet-tile-loaded)');
+      if (bad.length) layer.redraw();
+    }, 3500);
+    return layer;
+  }
+
   // 底图切换：矢量 / 影像 / 无底图（无底图用于纯数据分析和断网演示）
   function setBasemap(kind) {
     if (!map) return;
@@ -336,16 +547,17 @@
       if (baseLayers[k] && map.hasLayer(baseLayers[k])) map.removeLayer(baseLayers[k]);
     });
     if (!baseLayers.vector) {
-      baseLayers.vector = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+      baseLayers.vector = resilientTiles(L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
         subdomains: ['1', '2', '3', '4'], maxZoom: 18, attribution: ''
-      });
-      baseLayers.imagery = L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
+      }));
+      baseLayers.imagery = resilientTiles(L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
         subdomains: ['1', '2', '3', '4'], maxZoom: 18, attribution: ''
-      });
+      }));
     }
     if (kind === 'vector') baseLayers.vector.addTo(map);
     if (kind === 'imagery') baseLayers.imagery.addTo(map);
     document.getElementById('map').classList.toggle('no-basemap', kind === 'none');
+    writeHash();
   }
 
   // 加载区县边界，按覆盖率或达标率着色，绑定悬浮高亮与点击定位
@@ -373,7 +585,10 @@
       // 而不是用固定中心+缩放把北部的赣榆区切在画面外
       if (!fittedOnce) {
         fittedOnce = true;
-        map.fitBounds(layerDistrict.getBounds(), { padding: [12, 12] });
+        // 带视野参数的链接按原视野打开，否则自动合成到整个市域
+        if (hashView.lat != null) map.setView([hashView.lat, hashView.lng], hashView.zoom);
+        else map.fitBounds(layerDistrict.getBounds(), { padding: [12, 12] });
+        setTimeout(function () { viewReady = true; }, 500);
       }
       // 区县名称标签：用 divIcon 画在区县中心，随“行政区划”图层一起开关
       gj.features.forEach(function (f) {
@@ -449,6 +664,7 @@
       legendSupply.classList.add('hidden');
       if (state.layers.district) layerDistrict.eachLayer(function (l) { l.setStyle(districtStyle(l.feature)); });
     }
+    writeHash();
   }
 
   /* ------------------------------ 检索与表格 ------------------------------ */
@@ -481,6 +697,7 @@
       $('#miniStats').innerHTML = '<span><b>' + data.total + '</b> 条命中</span>' +
         '<span>覆盖 <b>' + data.aggregate.districts + '</b> 个区县</span>';
       if (state.layers.buffer) renderBuffers(data.map_items || []);
+      writeHash();
     });
   }
 
@@ -549,12 +766,26 @@
     });
   }
 
+  // 点位半径随缩放收敛：全市概览时 4000 多个点会糊成一片，缩小圆点才看得出分布
+  function pointRadius() {
+    var z = map ? map.getZoom() : 9;
+    if (z <= 9) return isMobileView() ? 2.6 : 3.4;
+    if (z <= 10.5) return isMobileView() ? 3.2 : 4.0;
+    return 4.6;
+  }
+
+  function restylePoints() {
+    var r = pointRadius();
+    groupPoints.eachLayer(function (l) { if (l.setRadius) l.setRadius(r); });
+  }
+
   // 把当前页设施画成点，按类别着色，点击弹出信息卡
   function renderPoints(items) {
     groupPoints.clearLayers();
+    var r = pointRadius();
     items.forEach(function (f) {
       var marker = L.circleMarker([f.lat, f.lon], {
-        pane: 'points', radius: 4.6, color: '#fff', weight: 1.1,
+        pane: 'points', radius: r, color: '#fff', weight: 1.1,
         fillColor: catColor(f.category), fillOpacity: 0.95
       });
       marker.bindPopup(
@@ -609,6 +840,8 @@
   function locateFacility(id) {
     var data = state.lastFacilities;
     if (!data) return;
+    // 手机上结果表是抽屉，定位后收起抽屉，让用户直接看到地图
+    if (isMobileView()) closeSheet();
     var all = (data.map_items || []).concat(data.items || []);
     var f = null;
     for (var i = 0; i < all.length; i++) { if (all[i].id === id) { f = all[i]; break; } }
@@ -773,6 +1006,7 @@
       updateCharts(data);
       $('#caliber').textContent = caliberText(data);
       $('#kpiHotFoot').textContent = '占区内格网 ' + pct(data.hotspots.hot_cells / Math.max(1, (data.meta.cells_inside || 1)), 0);
+      writeHash();
     });
   }
 
@@ -1211,6 +1445,8 @@
     btn.disabled = true;
     body.innerHTML = '<p class="placeholder">正在按六段式结构生成报告…</p>';
     switchTab('insight');
+    // 手机上报告在右侧抽屉里，生成时自动把抽屉拉开
+    if (isMobileView()) openSheet('right');
     var q = new URLSearchParams({ category: state.category });
     if (state.radius) q.set('radius', state.radius);
     api('/api/ai/report?' + q.toString(), null, 120000).then(function (rep) {
@@ -1304,6 +1540,8 @@
     });
 
     $$('#segBasemap button').forEach(function (btn) {
+      // 与链接里的底图保持同步：进入时先把当前底图标亮
+      btn.classList.toggle('active', btn.getAttribute('data-base') === state.basemap);
       btn.addEventListener('click', function () {
         $$('#segBasemap button').forEach(function (b) { b.classList.remove('active'); });
         btn.classList.add('active');
@@ -1325,6 +1563,44 @@
       if (state.category !== 'all') loadAnalysis(); else refreshAll();
     });
     $('#btnRecalc').addEventListener('click', function () { refreshAll(); });
+    $('#btnShare').addEventListener('click', shareView);
+
+    /* 手机端：底部四个按钮切换抽屉；说明键直接弹帮助 */
+    initMobileSheets();
+    $$('.mob-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var name = btn.getAttribute('data-sheet');
+        if (name === 'none') {
+          $('#modalHelp').classList.remove('hidden');
+          return;
+        }
+        toggleSheet(name);
+      });
+    });
+
+    // 地址栏 hash 被外部改动（粘贴别人发的链接）时，界面跟着还原
+    window.addEventListener('hashchange', function () {
+      var raw = String(location.hash || '').replace(/^#/, '');
+      if (raw === lastHash) return;
+      lastHash = raw;
+      applyHashToState(readHash());
+      $('#selDistrict').value = state.district;
+      $('#selLevel').value = state.level;
+      $('#inpKeyword').value = state.keyword || '';
+      $$('.chip').forEach(function (c) {
+        c.classList.toggle('active', c.getAttribute('data-cat') === state.category);
+      });
+      $$('input[data-layer]').forEach(function (i) {
+        i.checked = !!state.layers[i.getAttribute('data-layer')];
+      });
+      $$('#segBasemap button').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-base') === state.basemap);
+      });
+      syncRadiusControl();
+      setBasemap(state.basemap);
+      syncLayers();
+      refreshAll();
+    });
 
     $('#btnNearby').addEventListener('click', function () { locateNearby(); });
     $('#btnCloseNearby').addEventListener('click', function () {
