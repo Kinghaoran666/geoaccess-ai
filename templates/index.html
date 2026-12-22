@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d2a4a">
 <title>GeoAccess AI · {{ city }}公共服务设施可达性分析平台</title>
 <link rel="stylesheet" href="/static/vendor/leaflet.css">
 <link rel="stylesheet" href="/static/css/app.css">
@@ -150,6 +151,8 @@
     <div class="map-bottom card-float">
       <span class="caliber" id="caliber">全部类别 · 按设施类型半径 · 2025 年</span>
       <button class="link" id="btnRecalc">重新测算</button>
+      <!-- 把当前筛选、图层与视野写进地址，复制出去别人打开就是同一张图 -->
+      <button class="link" id="btnShare" title="把当前视图复制成链接">复制视图链接</button>
     </div>
 
     <!-- 身边设施面板：点击“身边设施”后出现 -->
@@ -167,7 +170,7 @@
   </section>
 
   <!-- ---------- 右栏：智能研判 / 问答 / 服务 ---------- -->
-  <aside class="panel right">
+  <aside class="panel right" id="panelRight">
     <div class="tabs" id="tabs">
       <button class="tab active" data-tab="insight">智能研判</button>
       <button class="tab" data-tab="chat">AI 问答</button>
@@ -321,7 +324,7 @@
   </aside>
 
   <!-- ---------- 底部：检索结果表 ---------- -->
-  <section class="table-panel">
+  <section class="table-panel" id="panelTable">
     <div class="table-head">
       <div class="table-title">
         <h2>检索结果</h2>
@@ -361,6 +364,28 @@
   </section>
 </main>
 
+<!-- ===================== 手机端底部导航 =====================
+     桌面端隐藏；≤820px 时出现，三块面板改为从底部弹出的抽屉，
+     地图始终占满屏幕，避免手机上一打开只看到半截控件。 -->
+<nav class="mob-bar" id="mobBar">
+  <button class="mob-btn" data-sheet="left">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M3 5h18v2H3zm0 6h18v2H3zm0 6h12v2H3z"/></svg>
+    <span>筛选</span>
+  </button>
+  <button class="mob-btn" data-sheet="right">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M4 20V9h3v11zm6.5 0V4h3v16zM17 20v-7h3v7z"/></svg>
+    <span>研判</span>
+  </button>
+  <button class="mob-btn" data-sheet="table">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M4 5h16v3H4zm0 5.5h16v3H4zm0 5.5h16v3H4z"/></svg>
+    <span>结果</span>
+  </button>
+  <button class="mob-btn" data-sheet="none" id="mobHelp">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 100 20 10 10 0 000-20zm.9 15.2h-1.8v-1.8h1.8zm1.5-6.3l-.8.8c-.6.6-.9 1.1-.9 2.1h-1.7c0-1.4.5-2.1 1.3-2.9l1.1-1.1c.3-.3.5-.7.5-1.2A1.9 1.9 0 0012 6.7c-1 0-1.8.7-1.9 1.7H8.4A3.6 3.6 0 0112 5c2 0 3.6 1.6 3.6 3.5 0 .8-.3 1.5-.9 2.1z"/></svg>
+    <span>说明</span>
+  </button>
+</nav>
+
 <!-- ===================== 使用说明弹窗 ===================== -->
 <div class="modal hidden" id="modalHelp">
   <div class="modal-card">
@@ -377,6 +402,7 @@
         <li><b>研判报告</b>：点击“生成”，六段式报告自动成文，可用于课程汇报。</li>
         <li><b>身边设施</b>：点地图上方“身边设施”，浏览器定位后按五类给出最近的设施与距离，并用 1 km 步行圈判断哪一类缺失；拒绝定位时按地图中心查询。</li>
         <li><b>服务发布</b>：“服务发布”页列出已发布的 GeoJSON 服务地址，支持跨域加载。</li>
+        <li><b>手机与分享</b>：手机浏览器打开时地图占满屏幕，点底部“筛选 / 研判 / 结果”弹出抽屉；点地图左下角“复制视图链接”，把地址发给别人，对方打开就是同一类别、同一区县、同一张图。</li>
       </ol>
       <p class="tiny">口径说明：可达性采用“设施服务半径直线缓冲区 + 1 km 格网”统计，未接入路网；设施点位来自高德开放平台 POI 2025 年快照（检索日期 2026-12-15），仅用于课程演示。</p>
     </div>
