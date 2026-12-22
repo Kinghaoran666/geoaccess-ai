@@ -415,3 +415,117 @@ input[type=range]:disabled{opacity:.45; cursor:not-allowed}
 .boot-box .btn{margin-top:16px}
 .spinner.big{width:26px; height:26px; border-width:2.5px; border-color:rgba(255,255,255,.22); border-top-color:#7fc6f2;
   margin:0 auto}
+
+/* ============================================================
+   手机端（≤820px）：地图优先 + 底部抽屉
+   思路：手机上三栏并排必然挤成一条缝，因此地图占满屏幕，
+   检索/图层、智能研判、检索结果三块改成从底部弹出的抽屉，
+   由底部四个按钮切换；同一份 DOM，不复制页面。
+   ============================================================ */
+.mob-bar{display:none}
+.sheet-grip{display:none}
+
+@media (max-width:820px){
+  /* 顶栏压缩：只留品牌与主操作 */
+  .topbar{height:54px; padding:0 10px; gap:8px}
+  .brand{gap:8px}
+  .brand-mark{width:28px; height:28px; border-radius:8px}
+  .brand-mark svg{width:16px; height:16px}
+  .brand-text h1{font-size:14px; letter-spacing:.3px}
+  .brand-text p{font-size:9.5px; max-width:48vw}
+  .topbar-meta{display:none}
+  .topbar-actions{margin-left:auto; gap:6px}
+  .topbar-actions .btn.ghost{display:none}
+  .topbar-actions .btn.primary{height:30px; padding:0 9px; font-size:11px}
+
+  /* 主区：地图铺满 */
+  .shell{height:calc(100vh - 54px); height:calc(100dvh - 54px); display:block; padding:0; position:relative}
+  .map-wrap{position:absolute; inset:0; border-radius:0; box-shadow:none}
+
+  /* 地图浮层压缩，别挡住数据 */
+  .map-top{top:6px; left:6px; right:6px; gap:6px}
+  .snap{width:auto; max-width:172px; padding:6px 8px 5px}
+  .snap .tl-head{font-size:10px}
+  .snap .tl-head b{font-size:10.5px}
+  .snap-note{font-size:9px; line-height:1.4}
+  .snap-note .tiny{display:none}
+  .legend{display:none}
+  .btn-locate{padding:6px 9px; font-size:10.5px}
+  .btn-locate svg{width:11px; height:11px}
+  .map-bottom{left:6px; right:6px; bottom:62px; padding:5px 8px; gap:6px; font-size:10px; flex-wrap:wrap}
+  .caliber{max-width:100%; flex:1 1 100%; white-space:normal; line-height:1.4}
+  .map-bottom .link{font-size:10px}
+  .leaflet-control-attribution{display:none !important}
+  /* 缩放按钮抬到口径条上方，别和抽屉、底部栏打架 */
+  .leaflet-bottom.leaflet-right{bottom:108px}
+  .leaflet-control-zoom a{width:30px; height:30px; line-height:30px; font-size:18px}
+  .nearby{left:6px; right:6px; width:auto; bottom:118px; max-height:48%}
+  .map-loading{right:8px; bottom:8px}
+
+  /* 三块面板 → 底部抽屉（层级要高过 Leaflet 控件，否则缩放按钮会浮在抽屉上） */
+  .panel.left, .panel.right, .table-panel{
+    position:fixed; left:0; right:0; top:auto;
+    bottom:calc(56px + env(safe-area-inset-bottom));
+    max-height:74vh; z-index:1050;
+    background:var(--card); border-radius:16px 16px 0 0;
+    box-shadow:0 -10px 30px rgba(9,28,50,.24);
+    transform:translateY(114%); transition:transform .26s cubic-bezier(.22,.8,.3,1);
+    pointer-events:none; overflow:auto;
+    padding:0 10px 12px;
+  }
+  .panel.left, .panel.right{display:flex}
+  .panel.right{flex-direction:column; overflow:hidden}
+  .table-panel{display:flex; flex-direction:column; padding:0}
+  .panel.left.open, .panel.right.open, .table-panel.open{transform:none; pointer-events:auto}
+
+  /* 抽屉抓手：标题 + 关闭 */
+  .sheet-grip{display:flex; align-items:center; justify-content:space-between; gap:8px;
+    padding:10px 2px 6px; position:sticky; top:0; background:var(--card); z-index:2}
+  .sheet-grip b{font-size:12.5px; color:var(--ink)}
+  .sheet-grip .grip-bar{position:absolute; left:50%; top:3px; transform:translateX(-50%);
+    width:34px; height:4px; border-radius:2px; background:#dde6f0}
+  .sheet-grip .icon-btn{font-size:20px; padding:0 6px}
+  .table-panel .sheet-grip{padding:10px 12px 6px}
+
+  /* 右栏内部四个页签改顶部横排，避免竖排占掉半屏 */
+  .panel.right .tabs{flex-direction:row; width:auto; border-right:0; border-bottom:1px solid var(--line);
+    margin:-2px -10px 6px}
+  .panel.right .tab{height:38px; flex:1; font-size:11.5px}
+  .panel.right .tab.active::after{left:18%; right:18%; top:auto; bottom:-1px; width:auto; height:2px}
+  .panel.right .tab-pane{padding:8px 2px 4px; gap:9px}
+  .chart{height:112px}
+  .kpi-value{font-size:18px}
+
+  /* 结果表：横向可滑；抽屉标题已说明是“检索结果”，表头不再重复一遍 */
+  .table-head{padding:8px 10px 6px; flex-wrap:wrap; gap:6px}
+  .table-title h2{display:none}
+  .table-title span{font-size:11px}
+  .table-tools{gap:8px; flex-wrap:wrap}
+  .table-scroll{overflow:auto; -webkit-overflow-scrolling:touch; min-height:0}
+  .data-table{min-width:580px; font-size:11px}
+  .data-table thead th, .data-table tbody td{padding:6px 8px}
+
+  /* 底部导航 */
+  .mob-bar{
+    display:grid; grid-template-columns:repeat(4,1fr); gap:2px;
+    position:fixed; left:0; right:0; bottom:0; z-index:1060;
+    height:calc(56px + env(safe-area-inset-bottom)); padding-bottom:env(safe-area-inset-bottom);
+    background:rgba(255,255,255,.97); border-top:1px solid var(--line);
+    box-shadow:0 -2px 12px rgba(9,28,50,.08); backdrop-filter:blur(8px);
+  }
+  .mob-btn{display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+    border:0; background:none; color:var(--muted); font-size:10px; padding:0}
+  .mob-btn.active{color:var(--brand); font-weight:700}
+  .mob-btn.active svg{color:var(--brand-2)}
+
+  .toast{bottom:70px; z-index:1300}
+  .modal{padding:12px; z-index:1200}
+  .modal-card{width:100%; max-height:76vh}
+}
+
+/* 横放且高度很小的手机：进一步压缩浮层 */
+@media (max-width:820px) and (max-height:520px){
+  .snap{display:none}
+  .map-bottom .caliber{display:none}
+  .panel.left, .panel.right, .table-panel{max-height:82vh}
+}
