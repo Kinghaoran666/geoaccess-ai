@@ -1584,6 +1584,12 @@
       if (raw === lastHash) return;
       lastHash = raw;
       applyHashToState(readHash());
+      // 在已打开的页面里粘贴另一个人的链接：视野也要跟着跳，否则只换了筛选
+      if (hashView.lat != null && map) {
+        viewReady = false;
+        map.setView([hashView.lat, hashView.lng], hashView.zoom, { animate: true });
+        setTimeout(function () { viewReady = true; }, 800);
+      }
       $('#selDistrict').value = state.district;
       $('#selLevel').value = state.level;
       $('#inpKeyword').value = state.keyword || '';
