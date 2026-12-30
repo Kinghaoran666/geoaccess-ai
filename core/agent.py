@@ -3,8 +3,8 @@
 AI Agent：大模型 + 工具调用（Function Calling）
 =================================================
 设计思路：数字不能靠模型“编”，必须由本地分析引擎算出来后喂给它。
-因此把分析能力包装成 6 个工具，让大模型自己决定调用哪个：
-  get_summary / rank_districts / list_gaps / search_facilities / get_sensitivity / get_clusters / get_supply / nearby
+因此把分析能力包装成 10 个工具，让大模型自己决定调用哪个：
+  get_summary / rank_districts / list_gaps / search_facilities / get_sensitivity / get_clusters / get_supply / nearby / geocode
 外加 set_view（不下发执行，只把动作回传给前端联动地图）。
 
 对话流程：system 提示 → 用户问题 → 模型返回 tool_calls → 本地执行 → 结果回填 →
@@ -22,7 +22,7 @@ SYSTEM_PROMPT = """你是 GeoAccess AI，连云港市公共服务设施可达性
 2. 先给结论，再给一两句依据，总长 80~150 字，口语化，不要罗列所有字段。
 3. 涉及“哪个区/哪里最差、盲区在哪、热点、够不够、趋势、找设施、有多少”时，先调用相应工具再回答。
 4. 用户希望在地图上看到结果时，调用 set_view（可同时设置类别、区县、半径、年份）。
-5. 数据为教学示例设施（脚本模拟生成），谈到具体机构时提醒一句“示例数据”。
+5. 数据来自高德开放平台 2025 年 POI 快照（共 4236 处公共服务设施，不含竣工年份），不可编造建设年份或逐年时序。
 6. 与本市设施可达性无关的问题，礼貌说明能力范围，并给出一个可问的示例。
 7. 不要输出 JSON、表格或 Markdown 代码块，用自然中文段落回答。
 8. 不要自行做加减推算或增速计算（如“提升了多少个百分点”），需要对比时直接引用工具返回的原值。
@@ -111,6 +111,21 @@ TOOLS = [
                     "radius": {"type": "integer", "description": "搜索半径（米），默认 1500"}
                 },
                 "required": ["lon", "lat"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "geocode",
+            "description": "调用地理编码服务将中文地址或地名换算为经纬度（lon/lat），常配合 nearby 工具使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "地址或地名，如“连云港市海州区朝阳东路”"},
+                    "limit": {"type": "integer", "description": "返回候选数量，默认 3，最大 5"}
+                },
+                "required": ["keyword"]
             }
         }
     },
@@ -282,6 +297,28 @@ class LLMAgent:
             } for g in r["groups"]],
         }
 
+    def _geocode(self, keyword, limit=3):
+        """地址地理编码：将地名/地址换算为经纬度，供 nearby 等工具使用。"""
+        kw = (keyword or "").strip()
+        if len(kw) < 2:
+            return {"error": "地址关键词至少 2 个字符"}
+        if not self.external:
+            return {"error": "外部地理编码服务未启用"}
+        try:
+            res = self.external.geocode(kw, max(1, min(int(limit or 3), 5)))
+        except Exception as e:
+            return {"error": getattr(e, "message", str(e))[:160]}
+        return {
+            "query": kw,
+            "count": res.get("count", 0),
+            "items": [{
+                "name": it.get("name", ""),
+                "address": it.get("address", ""),
+                "lon": round(float(it["lon"]), 6),
+                "lat": round(float(it["lat"]), 6),
+            } for it in res.get("items", [])],
+        }
+
     # 工具 get_clusters：DBSCAN 主要簇及其主导类别
     def _clusters(self, category="all"):
         s = self.engine.summary(category, None, 2025)
@@ -315,6 +352,8 @@ class LLMAgent:
             return self._supply()
         if name == "nearby":
             return self._nearby(args.get("lon"), args.get("lat"), args.get("radius"))
+        if name == "geocode":
+            return self._geocode(args.get("keyword", ""), args.get("limit", 3))
         if name == "get_clusters":
             return self._clusters(category)
         if name == "set_view":
