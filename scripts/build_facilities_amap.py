@@ -16,7 +16,7 @@ import os
 import re
 from collections import Counter
 
-ROOT = r"C:\Users\LEGION\Doubao\chats\2026-11-24\new-chat\GeoAccess-AI"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "docs", "_amap_raw.json")
 DST = os.path.join(ROOT, "data", "facilities.json")
 CFG = os.path.join(ROOT, "data", "city_config.json")
