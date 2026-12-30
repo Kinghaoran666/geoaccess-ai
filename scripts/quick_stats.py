@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """用新数据跑一遍分析，打印关键数字（不启服务）。"""
 import json, os, sys
-ROOT = r"C:\Users\LEGION\Doubao\chats\2026-11-24\new-chat\GeoAccess-AI"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
