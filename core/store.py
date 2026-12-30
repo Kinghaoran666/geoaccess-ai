@@ -145,5 +145,5 @@ class DataStore:
             "categories": self.categories,
             "districts": [d["name"] for d in self.districts],
             "year_range": [min(years), max(years)] if years else [2000, 2025],
-            "data_note": "设施点位为教学示例数据（模拟生成）",
+            "data_note": "设施点位来自高德开放平台 POI（2025 年快照）",
         }
