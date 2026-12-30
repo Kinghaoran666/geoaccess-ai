@@ -7,7 +7,7 @@ import json, os, sys, time
 from collections import Counter
 import urllib.parse, urllib.request
 
-ROOT = r"C:\Users\LEGION\Doubao\chats\2026-11-24\new-chat\GeoAccess-AI"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DISTRICTS = {
     "连云区": "320703", "海州区": "320706", "赣榆区": "320707",
     "东海县": "320722", "灌云县": "320723", "灌南县": "320724",
