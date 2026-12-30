@@ -423,10 +423,21 @@ def create_app():
         return jsonify(llm.status())
 
     @app.route("/api/llm/config", methods=["POST"])
-    # POST /api/llm/config  —  运行期写入大模型配置，仅落本机 data/llm_config.json
+    # POST /api/llm/config  —  运行期写入大模型配置，仅限本机操作，公网部署时禁止修改
     def llm_config():
         """运行时写入大模型配置（仅保存在本机 data/llm_config.json）。"""
+        is_local = request.remote_addr in ("127.0.0.1", "::1", "localhost")
+        if os.environ.get("RENDER") or (os.environ.get("LLM_API_KEY") and not is_local):
+            return jsonify({"error": {
+                "code": 403,
+                "message": "公网部署模式禁止在线修改大模型配置，请在部署平台环境变量中管理",
+            }}), 403
         payload = request.get_json(silent=True) or {}
+        new_base = (payload.get("base_url") or "").strip() if isinstance(payload.get("base_url"), str) else ""
+        new_key = (payload.get("api_key") or "").strip() if isinstance(payload.get("api_key"), str) else ""
+        # 修改 base_url 时如未同时传入新 api_key，清空原 Key，避免把旧 Key 发往新地址
+        if new_base and new_base != llm.config.get("base_url") and not new_key:
+            llm.config["api_key"] = ""
         for key in ("api_key", "base_url", "model", "provider"):
             value = payload.get(key)
             if isinstance(value, str) and value.strip():
