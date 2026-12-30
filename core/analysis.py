@@ -16,7 +16,7 @@
 
 计算口径说明（写入分析结果，便于前端与文档标注）：
 - 距离采用球面近似的欧氏直线距离（未接入路网，属“直线缓冲区”口径）；
-- 每区县人口在其格网间均摊，用于人口加权覆盖率；
+- 每区县人口按到区县中心距离指数衰减分配至格网，用于人口加权覆盖率；
 - 格网 0.01°×0.01°，在本市纬度带约 0.92~1.11 km。
 """
 import math
@@ -324,7 +324,8 @@ class AnalysisEngine:
         ny, nx = self.grid["shape"]
         cnt = np.zeros((ny, nx), dtype=np.float32)
         if len(idx):
-            ci = ((self.f_lat[idx] - (self.grid["lats"][-1] - self.step / 2)) / self.step).astype(int)
+            # lats 从北到南递减（第 0 行为最北端），行号需从最北边界向下计算
+            ci = ((self.grid["lats"][0] + self.step / 2 - self.f_lat[idx]) / self.step).astype(int)
             cj = ((self.f_lon[idx] - (self.grid["lons"][0] - self.step / 2)) / self.step).astype(int)
             ci = np.clip(ci, 0, ny - 1)
             cj = np.clip(cj, 0, nx - 1)
@@ -383,8 +384,9 @@ class AnalysisEngine:
 
         eps, min_samples = 1.2, 6
         n = len(pts)
-        d = np.sqrt(((pts[:, None, :] - pts[None, :, :]) ** 2).sum(axis=2))
-        neighbors = [np.where(d[i] <= eps)[0] for i in range(n)]
+        # 用 KD 树按半径查询邻居，避免构造 n×n 距离矩阵占用约 290 MB 内存
+        tree = cKDTree(pts)
+        neighbors = tree.query_ball_point(pts, r=eps)
 
         labels = np.full(n, -1, dtype=int)
         visited = np.zeros(n, dtype=bool)
@@ -396,6 +398,7 @@ class AnalysisEngine:
             if len(neighbors[i]) < min_samples:
                 continue
             seeds = list(neighbors[i])
+            seen = set(seeds)
             labels[i] = cluster_id
             k = 0
             while k < len(seeds):
@@ -403,7 +406,10 @@ class AnalysisEngine:
                 if not visited[j]:
                     visited[j] = True
                     if len(neighbors[j]) >= min_samples:
-                        seeds.extend([q for q in neighbors[j] if q not in seeds])
+                        for q in neighbors[j]:
+                            if q not in seen:
+                                seen.add(q)
+                                seeds.append(q)
                 if labels[j] == -1:
                     labels[j] = cluster_id
                 k += 1
@@ -415,13 +421,16 @@ class AnalysisEngine:
             if sel.sum() < min_samples:
                 continue
             sub_idx = idx[sel]
+            sub_pts = pts[sel]
+            center = sub_pts.mean(axis=0)
+            rad = float(np.sqrt(((sub_pts - center) ** 2).sum(axis=1)).max()) if len(sub_pts) > 1 else 0.0
             cats = self.f_cat[sub_idx]
             vals, counts = np.unique(cats, return_counts=True)
             out.append({
                 "count": int(sel.sum()),
                 "lon": round(float(self.f_lon[sub_idx].mean()), 4),
                 "lat": round(float(self.f_lat[sub_idx].mean()), 4),
-                "radius_km": round(float(d[sel][:, sel].max() / 2) if sel.sum() > 1 else 0.0, 2),
+                "radius_km": round(rad, 2),
                 "main_category": str(vals[counts.argmax()]),
                 "district": self.district_names[int(np.bincount(
                     [self.district_names.index(x) for x in self.f_district[sub_idx]]).argmax())],
@@ -738,7 +747,8 @@ class AnalysisEngine:
                     "id": self.facilities[int(k)]["id"],
                     "name": self.facilities[int(k)]["name"],
                     "district": str(self.f_district[int(k)]),
-                    "grade": self.facilities[int(k)].get("grade", ""),
+                    "grade": self.facilities[int(k)].get("level", ""),
+                    "level": self.facilities[int(k)].get("level", ""),
                     "address": self.facilities[int(k)].get("address", ""),
                     "dist": round(float(d[int(k)])),
                     "lon": round(float(self.f_lon[int(k)]), 4),
